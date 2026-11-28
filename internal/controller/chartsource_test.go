@@ -346,6 +346,24 @@ func TestRangeMajors(t *testing.T) {
 	}
 }
 
+// QB-07: a range past the probed majors is refused as unsupported, as
+// agent-manager's migrate and the agent-platform chart refuse it, never read
+// as the majors below 100 it shows.
+func TestTargetMajorRefusesRangesPastMajor99(t *testing.T) {
+	for _, rng := range []string{">=100.0.0 <102.0.0", "100.x", ">=99.5.0", "^2.0.0 || 150.0.0"} {
+		_, nr := ChartSource{Semver: rng}.targetMajor("org-a")
+		require.NotNil(t, nr, rng)
+		assert.Equal(t, reasonChartRangeInvalid, nr.reason, rng)
+	}
+	for _, rng := range []string{">=100.0.0 <102.0.0", ">=99.5.0"} {
+		_, nr := ChartSource{Semver: rng}.targetMajor("org-a")
+		assert.Contains(t, nr.message, "chart major of 100 or more", rng)
+	}
+	got, nr := ChartSource{Semver: ">=99.0.0 <100.0.0"}.targetMajor("org-a")
+	require.Nil(t, nr)
+	assert.Equal(t, uint64(99), got)
+}
+
 // requeueAfter is the shortest a cause of Ready=False asks for; a failure or
 // a cause without one asks for none.
 func TestRequeueAfter(t *testing.T) {

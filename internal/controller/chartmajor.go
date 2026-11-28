@@ -49,7 +49,12 @@ const (
 // such as >=2.6.0) is refused: the operator could not tell which major's
 // values the organization's releases need, and migrate marks one major only.
 func (c ChartSource) targetMajor(ns string) (uint64, *notReadyError) {
-	switch to := rangeMajors(c.Semver); len(to) {
+	to := rangeMajors(c.Semver)
+	if len(to) <= 1 && beyondProbes(c.Semver) {
+		return 0, &notReadyError{reason: reasonChartRangeInvalid, message: fmt.Sprintf(
+			"the agent chart range %q admits a chart major of %d or more, which the operator does not read, so the chart source in %s is neither created nor moved: configure a range of one major below %d (agentChart.semver, e.g. \">=3.0.0 <4.0.0\")", c.Semver, maxProbedMajor+1, ns, maxProbedMajor+1)}
+	}
+	switch len(to) {
 	case 1:
 		return to[0], nil
 	case 0:
@@ -68,7 +73,7 @@ func (c ChartSource) targetMajor(ns string) (uint64, *notReadyError) {
 func crossesMajor(ref map[string]any, target uint64) bool {
 	from, _ := ref[fieldSemver].(string)
 	have := rangeMajors(from)
-	return len(have) == 0 || have[len(have)-1] < target
+	return len(have) == 0 || have[len(have)-1] < target || (len(have) == 1 && beyondProbes(from))
 }
 
 // chartSourceHeld is the cause of Ready=False while a chart source waits at
@@ -189,6 +194,50 @@ func (r *OrganizationReconciler) migrationReady(ctx context.Context, ns, name st
 // versionLiteral is a version a range names (2, 2.6, 2.6.1, v3.0.0-rc.1).
 var versionLiteral = regexp.MustCompile(`v?([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?`)
 
+// maxProbedMajor is the last major rangeMajors probes.
+const maxProbedMajor = 99
+
+// beyondProbes reports a range that admits a version of a major above
+// maxProbedMajor (one it names, or any of major 100): rangeMajors would read its majors short, so
+// it is refused as unsupported (as agent-manager's migrate and the
+// agent-platform chart refuse it).
+func beyondProbes(rng string) bool {
+	c, err := semver.NewConstraint(rng)
+	if err != nil {
+		return false
+	}
+	for _, lit := range versionLiteral.FindAllStringSubmatch(rng, -1) {
+		maj, err := strconv.ParseUint(lit[1], 10, 64)
+		if err != nil {
+			return true
+		}
+		if maj <= maxProbedMajor {
+			continue
+		}
+		minor, err2 := strconv.ParseUint("0"+lit[2], 10, 64)
+		patch, err3 := strconv.ParseUint("0"+lit[3], 10, 64)
+		if err2 != nil || err3 != nil {
+			return true
+		}
+		for _, v := range []*semver.Version{semver.New(maj, minor, patch, "", ""), semver.New(maj, minor, patch+1, "", ""), semver.New(maj, minor+1, 0, "", "")} {
+			if c.Check(v) {
+				return true
+			}
+		}
+	}
+	const late = 999999
+	m := uint64(maxProbedMajor + 1)
+	if c.Check(semver.New(m, late, late, "", "")) {
+		return true
+	}
+	for n := range uint64(200) {
+		if c.Check(semver.New(m, n, 0, "", "")) || c.Check(semver.New(m, n, late, "", "")) {
+			return true
+		}
+	}
+	return false
+}
+
 // rangeMajors are the release majors a semver range admits, sorted; none when
 // it does not parse. Read as agent-manager's migrate reads a target range
 // (internal/migrate majorsOf) and the agent-platform chart's guard
@@ -196,6 +245,12 @@ var versionLiteral = regexp.MustCompile(`v?([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))
 // next patch and minor, and per major 0-99 the first and a late version of
 // every minor below 200 and a late minor, each counting only when the range
 // admits it, so every alternative of a `||` range counts.
+//
+// Supported grammar, the same in all three: a Masterminds semver range as
+// Flux reads it (x-ranges, carets, tildes, comparisons, hyphen ranges, `||`
+// alternatives) over release majors 0-99. A range that admits a version of
+// major 100 or more is unsupported (beyondProbes) and refused by
+// targetMajor. These are finite probes, not a general semver intersection.
 func rangeMajors(rng string) []uint64 {
 	c, err := semver.NewConstraint(rng)
 	if err != nil {
@@ -235,7 +290,7 @@ func rangeMajors(rng string) []uint64 {
 		}
 	}
 	const late = 999999
-	for m := range uint64(100) {
+	for m := range uint64(maxProbedMajor + 1) {
 		if slices.Contains(majors, m) {
 			continue
 		}
