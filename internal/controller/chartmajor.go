@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -34,6 +35,23 @@ const DefaultMigrationReport = "agent-manager-migrate-report"
 // release on the source that it does not name was created after the run read
 // the namespace: the mark does not cover it, and migrate must run again.
 const MigrationReadyReleasesAnnotation = "agent-platform.giantswarm.io/agent-chart-ready-releases"
+
+// MigrationReadyVersionsAnnotation is set beside MigrationReadyReleasesAnnotation
+// to a JSON object of each release the run found on target values, by name,
+// to the UID and metadata.generation the run left it at
+// ({"hand":{"uid":"…","generation":4}}; agent-manager's
+// migrate.OrganizationReadyVersionsAnnotation). The mark covers a HelmRelease
+// on the source only while both match: a release recreated under the same
+// name (another UID) or whose spec changed after the run (another
+// generation) holds the move until migrate runs again. A mark without it (an
+// older agent-manager) covers no release.
+const MigrationReadyVersionsAnnotation = "agent-platform.giantswarm.io/agent-chart-ready-release-versions"
+
+// releaseVersion is one entry of MigrationReadyVersionsAnnotation.
+type releaseVersion struct {
+	UID        string `json:"uid"`
+	Generation int64  `json:"generation"`
+}
 
 // DefaultMigrationPoll is how often an organization whose chart source is
 // held at its major looks for migrate's mark again.
@@ -128,7 +146,8 @@ func deployedMajor(hr unstructured.Unstructured) (uint64, bool) {
 // migrationReady reports whether the chart source name in ns may move to (or,
 // missing, be created on) major: no HelmRelease of the namespace renders from
 // the source, or migrate's report there carries MigrationReadyAnnotation with
-// that major and names every such release in MigrationReadyReleasesAnnotation.
+// that major and records every such release at its current UID and generation
+// in MigrationReadyVersionsAnnotation.
 // For a missing source (recreated) only releases whose deployed chart is of a
 // lower major count: within a major nothing waits. why says what holds it.
 func (r *OrganizationReconciler) migrationReady(ctx context.Context, ns, name string, major uint64, creating bool) (ready bool, why string, err error) {
@@ -164,17 +183,44 @@ func (r *OrganizationReconciler) migrationReady(ctx context.Context, ns, name st
 		got := cm.Annotations[MigrationReadyAnnotation]
 		switch {
 		case got == strconv.FormatUint(major, 10):
-			marked := strings.Split(cm.Annotations[MigrationReadyReleasesAnnotation], ",")
-			var after []string
-			for _, name := range using {
-				if !slices.Contains(marked, name) {
-					after = append(after, name)
+			versions := map[string]releaseVersion{}
+			if raw, ok := cm.Annotations[MigrationReadyVersionsAnnotation]; ok {
+				if err := json.Unmarshal([]byte(raw), &versions); err != nil {
+					versions = nil
+				}
+			} else {
+				versions = nil
+			}
+			if versions == nil {
+				why = fmt.Sprintf("its report %s marks it ready without the release versions (%s) the move is bound to", report, MigrationReadyVersionsAnnotation)
+				break
+			}
+			var after, changed []string
+			for _, hr := range rels {
+				if !slices.Contains(using, hr.GetName()) {
+					continue
+				}
+				v, ok := versions[hr.GetName()]
+				switch {
+				case !ok:
+					after = append(after, hr.GetName())
+				case v.UID != string(hr.GetUID()) || v.Generation != hr.GetGeneration():
+					changed = append(changed, hr.GetName())
 				}
 			}
-			if len(after) == 0 {
+			slices.Sort(after)
+			slices.Sort(changed)
+			if len(after) == 0 && len(changed) == 0 {
 				return true, "", nil
 			}
-			why = fmt.Sprintf("its report %s marks it ready, but HelmReleases %v on the source were created after that run", report, after)
+			var parts []string
+			if len(after) > 0 {
+				parts = append(parts, fmt.Sprintf("HelmReleases %v on the source were created after that run", after))
+			}
+			if len(changed) > 0 {
+				parts = append(parts, fmt.Sprintf("HelmReleases %v were recreated or changed since that run", changed))
+			}
+			why = fmt.Sprintf("its report %s marks it ready, but %s", report, strings.Join(parts, "; "))
 		case got != "":
 			why = fmt.Sprintf("its report %s marks it ready for %s.x only", report, got)
 		default:

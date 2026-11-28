@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -189,6 +191,9 @@ func TestEnsureChartSourceSemverFilter(t *testing.T) {
 	assert.Equal(t, map[string]any{fieldSemver: chartRange}, ref)
 }
 
+// triageRelease is the HelmRelease the chart-source tests put on the source.
+const triageRelease = "triage"
+
 var testHelmReleaseGVK = schema.GroupVersionKind{Group: "helm.toolkit.fluxcd.io", Version: "v2", Kind: "HelmRelease"}
 
 // chartRelease is a HelmRelease in chartNS whose chart is the OCIRepository
@@ -200,6 +205,8 @@ func chartRelease(name, source string) *unstructured.Unstructured {
 	u.SetGroupVersionKind(testHelmReleaseGVK)
 	u.SetNamespace(chartNS)
 	u.SetName(name)
+	u.SetUID(types.UID("uid-" + name))
+	u.SetGeneration(1)
 	return u
 }
 
@@ -221,11 +228,26 @@ func deployedHistory(hr *unstructured.Unstructured, versions ...string) *unstruc
 }
 
 // migrateReport is agent-manager migrate's report in chartNS, marked ready
-// for major, naming releases, when major is not empty.
+// for major, naming releases at the UID and generation chartRelease gives
+// them, when major is not empty.
 func migrateReport(major string, releases ...string) *corev1.ConfigMap {
+	versions := map[string]releaseVersion{}
+	for _, name := range releases {
+		versions[name] = releaseVersion{UID: "uid-" + name, Generation: 1}
+	}
+	return migrateReportWith(major, releases, versions)
+}
+
+// migrateReportWith is migrateReport with the versions it records; nil
+// versions leave the annotation out (an older agent-manager's mark).
+func migrateReportWith(major string, releases []string, versions map[string]releaseVersion) *corev1.ConfigMap {
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: chartNS, Name: DefaultMigrationReport}}
 	if major != "" {
 		cm.Annotations = map[string]string{MigrationReadyAnnotation: major, MigrationReadyReleasesAnnotation: strings.Join(releases, ",")}
+		if versions != nil {
+			raw, _ := json.Marshal(versions)
+			cm.Annotations[MigrationReadyVersionsAnnotation] = string(raw)
+		}
 	}
 	return cm
 }
@@ -257,20 +279,34 @@ func TestEnsureChartSourceWaitsForMigrateAcrossAMajor(t *testing.T) {
 		mentions string
 	}{
 		{name: "a release on the source and no report: held", semver: v3, from: v2Ref,
-			objects: []client.Object{chartRelease("triage", chart.Name())}, mentions: noReport},
+			objects: []client.Object{chartRelease(triageRelease, chart.Name())}, mentions: noReport},
 		{name: "a report without the mark: held", semver: v3, from: v2Ref,
-			objects: []client.Object{chartRelease("triage", chart.Name()), migrateReport("")}, mentions: "names releases not on 3.x values yet"},
+			objects: []client.Object{chartRelease(triageRelease, chart.Name()), migrateReport("")}, mentions: "names releases not on 3.x values yet"},
 		{name: "a report marked for the old major: held", semver: v3, from: v2Ref,
-			objects: []client.Object{chartRelease("triage", chart.Name()), migrateReport("2")}, mentions: "ready for 2.x only"},
+			objects: []client.Object{chartRelease(triageRelease, chart.Name()), migrateReport("2")}, mentions: "ready for 2.x only"},
 		{name: "a report marked for the new major: moved", semver: v3, from: v2Ref,
-			objects: []client.Object{chartRelease("triage", chart.Name()), migrateReport("3", "triage")}, moved: true},
+			objects: []client.Object{chartRelease(triageRelease, chart.Name()), migrateReport("3", triageRelease)}, moved: true},
 		{name: "a release created after migrate's run: held", semver: v3, from: v2Ref,
-			objects:  []client.Object{chartRelease("triage", chart.Name()), chartRelease("late", chart.Name()), migrateReport("3", "triage")},
+			objects:  []client.Object{chartRelease(triageRelease, chart.Name()), chartRelease("late", chart.Name()), migrateReport("3", triageRelease)},
 			mentions: "HelmReleases [late] on the source were created after that run"},
+		{name: "a release recreated under the same name after migrate's run: held", semver: v3, from: v2Ref,
+			objects: []client.Object{chartRelease(triageRelease, chart.Name()),
+				migrateReportWith("3", []string{triageRelease}, map[string]releaseVersion{triageRelease: {UID: "uid-before", Generation: 1}})},
+			mentions: "HelmReleases [triage] were recreated or changed since that run"},
+		{name: "a release whose spec changed after migrate's run: held", semver: v3, from: v2Ref,
+			objects: []client.Object{func() client.Object {
+				hr := chartRelease(triageRelease, chart.Name())
+				hr.SetGeneration(2)
+				return hr
+			}(), migrateReport("3", triageRelease)},
+			mentions: "HelmReleases [triage] were recreated or changed since that run"},
+		{name: "a mark without release versions: held", semver: v3, from: v2Ref,
+			objects:  []client.Object{chartRelease(triageRelease, chart.Name()), migrateReportWith("3", []string{triageRelease}, nil)},
+			mentions: "without the release versions"},
 		{name: "a source on a tag names no major: held", semver: v3, from: map[string]any{"tag": "latest"},
-			objects: []client.Object{chartRelease("triage", chart.Name())}, mentions: noReport},
+			objects: []client.Object{chartRelease(triageRelease, chart.Name())}, mentions: noReport},
 		{name: "a source on a digest names no major: held", semver: v3, from: map[string]any{"digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"},
-			objects: []client.Object{chartRelease("triage", chart.Name())}, mentions: noReport},
+			objects: []client.Object{chartRelease(triageRelease, chart.Name())}, mentions: noReport},
 		{name: "a release of another kind with the source's name does not count", semver: v3, from: v2Ref,
 			objects: []client.Object{func() client.Object {
 				hr := chartRelease("chart", chart.Name())
@@ -280,11 +316,11 @@ func TestEnsureChartSourceWaitsForMigrateAcrossAMajor(t *testing.T) {
 		{name: "no release on the source: moved without a report", semver: v3, from: v2Ref,
 			objects: []client.Object{chartRelease("dashboards", "dashboards")}, moved: true},
 		{name: "a move within a major never waits", semver: chartRange, from: map[string]any{fieldSemver: "2.6.x"},
-			objects: []client.Object{chartRelease("triage", chart.Name())}, moved: true},
+			objects: []client.Object{chartRelease(triageRelease, chart.Name())}, moved: true},
 		{name: "a move back down never waits", semver: v2Line, from: map[string]any{fieldSemver: v3},
-			objects: []client.Object{chartRelease("triage", chart.Name())}, moved: true},
+			objects: []client.Object{chartRelease(triageRelease, chart.Name())}, moved: true},
 		{name: "an alternative of the old range on the new major: no move across", semver: v3, from: map[string]any{fieldSemver: "2.6.0 || 3.0.1"},
-			objects: []client.Object{chartRelease("triage", chart.Name())}, moved: true},
+			objects: []client.Object{chartRelease(triageRelease, chart.Name())}, moved: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -417,13 +453,13 @@ func TestEnsureChartSourceRecreatedWaitsForMigrate(t *testing.T) {
 		objects []client.Object
 		created bool
 	}{
-		"a release on 2.x, no mark: not created":                                  {v3, []client.Object{deployed(chartRelease("triage", chart.Name()), "2.6.1")}, false},
-		"a release on 2.x, marked: created":                                       {v3, []client.Object{deployed(chartRelease("triage", chart.Name()), "2.6.1"), migrateReport("3", "triage")}, true},
-		"a release already on 3.x: created":                                       {v3, []client.Object{deployed(chartRelease("triage", chart.Name()), "3.0.0")}, true},
-		"a release never deployed: created":                                       {v3, []client.Object{chartRelease("triage", chart.Name())}, true},
-		"a release deployed 2.x once, now on 3.x (newest history first): created": {v3, []client.Object{deployedHistory(chartRelease("triage", chart.Name()), "3.0.0", "2.6.1")}, true},
-		"a release now on 2.x after 3.x (newest history first): not created":      {v3, []client.Object{deployedHistory(chartRelease("triage", chart.Name()), "2.6.1", "3.0.0")}, false},
-		"within a major nothing waits":                                            {chartRange, []client.Object{deployed(chartRelease("triage", chart.Name()), "2.6.1")}, true},
+		"a release on 2.x, no mark: not created":                                  {v3, []client.Object{deployed(chartRelease(triageRelease, chart.Name()), "2.6.1")}, false},
+		"a release on 2.x, marked: created":                                       {v3, []client.Object{deployed(chartRelease(triageRelease, chart.Name()), "2.6.1"), migrateReport("3", triageRelease)}, true},
+		"a release already on 3.x: created":                                       {v3, []client.Object{deployed(chartRelease(triageRelease, chart.Name()), "3.0.0")}, true},
+		"a release never deployed: created":                                       {v3, []client.Object{chartRelease(triageRelease, chart.Name())}, true},
+		"a release deployed 2.x once, now on 3.x (newest history first): created": {v3, []client.Object{deployedHistory(chartRelease(triageRelease, chart.Name()), "3.0.0", "2.6.1")}, true},
+		"a release now on 2.x after 3.x (newest history first): not created":      {v3, []client.Object{deployedHistory(chartRelease(triageRelease, chart.Name()), "2.6.1", "3.0.0")}, false},
+		"within a major nothing waits":                                            {chartRange, []client.Object{deployed(chartRelease(triageRelease, chart.Name()), "2.6.1")}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(gateScheme(t)).WithObjects(tc.objects...).Build()

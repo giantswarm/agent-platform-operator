@@ -135,18 +135,78 @@ func TestOrganizationEnvtest(t *testing.T) {
 		ref, _, _ := unstructured.NestedMap(c.read(t, ociGVK, ns.Name, agentChart).Object, "spec", "ref")
 		assert.Equal(t, map[string]any{semverField: oldLine}, ref, "the source stays on its major")
 
-		// migrate's mark for the new major: the held organization looks
-		// again on its own (MigrationPoll) and moves.
-		require.NoError(t, c.admin.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
-			Namespace: ns.Name, Name: controller.DefaultMigrationReport,
-			Annotations: map[string]string{controller.MigrationReadyAnnotation: "2", controller.MigrationReadyReleasesAnnotation: "triage"},
-		}}))
+		// migrate's mark for the new major, recording the release as it is:
+		// the held organization looks again on its own (MigrationPoll) and
+		// moves.
+		require.NoError(t, c.admin.Create(t.Context(), migrateMark(t, ns.Name, c.read(t, helmReleaseGVK, ns.Name, "triage"))))
 		c.eventually(t, ociGVK, ns.Name, agentChart, func(ct *assert.CollectT, u *unstructured.Unstructured) {
 			ref, _, _ := unstructured.NestedMap(u.Object, "spec", "ref")
 			assert.Equal(ct, map[string]any{semverField: c.config.Chart.Semver}, ref)
 		})
 		c.readyAt(t, org, org.Generation)
 	})
+
+	// The mark covers the releases as migrate's run left them: one recreated
+	// under the same name, or whose spec changed after the run, holds the
+	// move with a condition naming it until migrate runs again.
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, ns string)
+	}{
+		{name: "recreated", change: func(t *testing.T, ns string) {
+			require.NoError(t, c.admin.Delete(t.Context(), c.read(t, helmReleaseGVK, ns, "triage")))
+			require.Eventually(t, func() bool {
+				u := &unstructured.Unstructured{}
+				u.SetGroupVersionKind(helmReleaseGVK)
+				return apierrors.IsNotFound(c.admin.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "triage"}, u))
+			}, timeout, tick)
+			require.NoError(t, c.admin.Create(t.Context(), newObject(helmReleaseGVK, ns, "triage", nil, helmReleaseSpec)))
+		}},
+		{name: "edited", change: func(t *testing.T, ns string) {
+			hr := c.read(t, helmReleaseGVK, ns, "triage")
+			require.NoError(t, unstructured.SetNestedField(hr.Object, "45m", "spec", intervalField))
+			require.NoError(t, c.admin.Update(t.Context(), hr))
+		}},
+	} {
+		t.Run("a release "+tc.name+" after migrate's run holds the move until migrate runs again", func(t *testing.T) {
+			org := c.organization(t, "major-"+tc.name)
+			ns := c.readyNamespace(t, org)
+			oci := c.read(t, ociGVK, ns.Name, agentChart)
+			require.NoError(t, unstructured.SetNestedMap(oci.Object, map[string]any{semverField: oldLine}, "spec", "ref"))
+			require.NoError(t, c.admin.Update(t.Context(), oci))
+			require.NoError(t, c.admin.Create(t.Context(), newObject(helmReleaseGVK, ns.Name, "triage", nil, helmReleaseSpec)))
+			// What migrate's run recorded, then the change after it.
+			mark := migrateMark(t, ns.Name, c.read(t, helmReleaseGVK, ns.Name, "triage"))
+			tc.change(t, ns.Name)
+			require.NoError(t, c.admin.Create(t.Context(), mark))
+
+			c.poke(t, org)
+			require.EventuallyWithT(t, func(ct *assert.CollectT) {
+				ready := meta.FindStatusCondition(c.get(ct, org).Status.Conditions, orgv1.AgentPlatformReady)
+				if assert.NotNil(ct, ready) {
+					assert.Equal(ct, metav1.ConditionFalse, ready.Status)
+					assert.Equal(ct, "ChartSourceHeld", ready.Reason)
+					assert.Contains(ct, ready.Message, "HelmReleases [triage] were recreated or changed since that run")
+				}
+			}, timeout, tick)
+			require.Never(t, func() bool {
+				ref, _, _ := unstructured.NestedMap(c.read(t, ociGVK, ns.Name, agentChart).Object, "spec", "ref")
+				return ref[semverField] != oldLine
+			}, 2*time.Second, tick, "the source stays on its major")
+
+			// migrate runs again and records the release as it is now.
+			again := migrateMark(t, ns.Name, c.read(t, helmReleaseGVK, ns.Name, "triage"))
+			cm := &corev1.ConfigMap{}
+			require.NoError(t, c.admin.Get(t.Context(), client.ObjectKeyFromObject(again), cm))
+			cm.Annotations = again.Annotations
+			require.NoError(t, c.admin.Update(t.Context(), cm))
+			c.eventually(t, ociGVK, ns.Name, agentChart, func(ct *assert.CollectT, u *unstructured.Unstructured) {
+				ref, _, _ := unstructured.NestedMap(u.Object, "spec", "ref")
+				assert.Equal(ct, map[string]any{semverField: c.config.Chart.Semver}, ref)
+			})
+			c.readyAt(t, org, org.Generation)
+		})
+	}
 
 	t.Run("the operator updates no OCIRepository but the chart's and reads no ConfigMap but migrate's report", func(t *testing.T) {
 		org := c.organization(t, "rbac")
@@ -534,4 +594,26 @@ func TestChartRangeInvalidEnvtest(t *testing.T) {
 		ref, _, _ := unstructured.NestedMap(c.read(t, ociGVK, ns, agentChart).Object, "spec", "ref")
 		assert.Equal(t, map[string]any{semverField: open}, ref, "the operator leaves the ref as it is")
 	})
+}
+
+// migrateMark is agent-manager migrate's report in ns marked ready for the
+// configured major ("2"), recording each release at its UID and generation.
+func migrateMark(t *testing.T, ns string, releases ...*unstructured.Unstructured) *corev1.ConfigMap {
+	t.Helper()
+	names := make([]string, 0, len(releases))
+	versions := map[string]map[string]any{}
+	for _, hr := range releases {
+		names = append(names, hr.GetName())
+		versions[hr.GetName()] = map[string]any{"uid": string(hr.GetUID()), "generation": hr.GetGeneration()}
+	}
+	raw, err := json.Marshal(versions)
+	require.NoError(t, err)
+	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Namespace: ns, Name: controller.DefaultMigrationReport,
+		Annotations: map[string]string{
+			controller.MigrationReadyAnnotation:         "2",
+			controller.MigrationReadyReleasesAnnotation: strings.Join(names, ","),
+			controller.MigrationReadyVersionsAnnotation: string(raw),
+		},
+	}}
 }
