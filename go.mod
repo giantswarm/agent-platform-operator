@@ -6,7 +6,7 @@ require (
 	github.com/Masterminds/semver/v3 v3.4.0
 	github.com/aws/aws-sdk-go-v2 v1.48.2
 	github.com/aws/aws-sdk-go-v2/config v1.33.23
-	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.2
+	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.0
 	github.com/giantswarm/organization-operator v1.6.5-0.20261126222953-a0e2ace225a7
 	github.com/stretchr/testify v1.12.1
 	google.golang.org/grpc v1.85.0
