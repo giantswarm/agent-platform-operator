@@ -65,6 +65,18 @@ spec:
             - --kagent-api-version={{ .Values.curated.kagentApiVersion }}
             - --workerpool-api-version={{ .Values.curated.workerPoolApiVersion }}
             {{- end }}
+            {{- with .Values.platformPublicNamespace }}
+            {{- if .name }}
+            {{- if not $.Values.curated.enabled }}
+            {{- fail "platformPublicNamespace.name needs curated.enabled: the namespace holds copies of the curated WorkerPool" }}
+            {{- end }}
+            - --platform-public-namespace={{ .name }}
+            {{- with .harnesses }}
+            - --platform-public-namespace-harnesses={{ join "," . }}
+            {{- end }}
+            - --platform-public-namespace-workers={{ .workers.replicas }}
+            {{- end }}
+            {{- end }}
             {{- $quota := list }}
             {{- range $name, $count := .Values.objectQuota }}
             {{- if not (kindIs "invalid" $count) }}

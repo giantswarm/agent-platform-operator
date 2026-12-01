@@ -373,6 +373,34 @@
             "type": "string",
             "description": "The platform namespace (kagent's) the network policies are copied from."
         },
+        "platformPublicNamespace": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "harnesses": {
+                    "type": "array",
+                    "description": "The Harnesses of `platformNamespace` copied into the namespace: every Harness there.",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "type": "string",
+                    "description": "The platform public namespace (`public-agents`), where the Agent Platform's shared agents run, apart from `platformNamespace`, which runs the kagent components. The operator keeps in it copies of the Harnesses `harnesses` names (pointed at its own pool and at the snapshot prefix `s3://<snapshots.bucket>/<name>`, kagent memory off), of `curated.workerPool` with its ServiceAccount, of the network policies `networkPolicy.names`, and the agent chart's OCIRepository. An edit of a copy is reverted. It writes no Agent, AgentTemplate or RemoteMCPServer copy and no binding there, and it does not create the namespace. Its state shows as Events regarding the Namespace (in the namespace `default`, as for every cluster-scoped object) and as the metric `agent_platform_operator_public_namespace_ready`. Empty keeps none. Needs `curated.enabled`."
+                },
+                "workers": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "replicas": {
+                            "type": "integer",
+                            "description": "Replicas of the WorkerPool copy while the namespace holds a ModelConfig and an Agent or a session; 0 otherwise.",
+                            "minimum": 0
+                        }
+                    }
+                }
+            }
+        },
         "podSecurityContext": {
             "type": "object",
             "description": "Pod security context.",
@@ -616,7 +644,7 @@
         },
         "syncPeriod": {
             "type": "string",
-            "description": "How often every organization is reconciled without a change. A change to an organization, its namespace, its objects there, a copied network policy, a curated object or a ModelConfig in its namespace reconciles it at once."
+            "description": "How often every organization, and the platform public namespace, is reconciled without a change. A change to an organization, its namespace, its objects there, a copied network policy, a curated object or a ModelConfig in its namespace reconciles it at once."
         }
     }
 }

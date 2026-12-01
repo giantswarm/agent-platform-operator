@@ -124,6 +124,10 @@ A copy follows its source: a change in `platformNamespace`, a move of the defaul
 
 The operator labels what it writes with `agent-platform.giantswarm.io/organization-object` and `app.kubernetes.io/managed-by: agent-platform-operator`. It never changes or deletes an object without that label, except what cleanup deletes in a deleted organization's namespace.
 
+## The platform public namespace
+
+With `platformPublicNamespace.name` (`public-agents`; it needs `curated.enabled`), the operator keeps one more target of the curated copies, without an Organization: the namespace of the agents the Agent Platform itself offers to every person, apart from `platformNamespace`. It is not an organization's public namespace (`public-agents-<name>`): no organization owns it and it has no status. The operator keeps there copies of the Harnesses `platformPublicNamespace.harnesses` names (snapshots at `s3://<bucket>/public-agents/<harness>`), of the curated WorkerPool with its ServiceAccount (`platformPublicNamespace.workers.replicas` workers while the namespace holds a ModelConfig and an Agent or a session, else 0) and of the network policies, and the agent chart's OCIRepository. It writes no Agent, AgentTemplate or RemoteMCPServer copy and no binding there, and does not create the namespace. Its state shows as Events regarding the Namespace and as the metric `agent_platform_operator_public_namespace_ready`. [docs/platform-public-namespace.md](docs/platform-public-namespace.md) has the details.
+
 <a id="erasure"></a>
 
 ## Organization cleanup

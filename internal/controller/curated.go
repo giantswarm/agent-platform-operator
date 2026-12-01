@@ -198,8 +198,8 @@ func (r *OrganizationReconciler) keepCurated(ctx context.Context, t target) erro
 type usage struct {
 	// models: the namespace holds a ModelConfig.
 	models bool
-	// inUse: the namespace holds an Agent (a curated copy counts) or the
-	// organization has a session, or the operator could not tell.
+	// inUse: the namespace holds an Agent (a curated copy counts) or kagent
+	// holds a session of it, or the operator could not tell.
 	inUse bool
 }
 
@@ -220,7 +220,17 @@ func workerReplicas(org *orgv1.Organization, use usage) int64 {
 		}
 		return replicas
 	}
-	if !use.models || !use.inUse || orphaned(org) {
+	if orphaned(org) {
+		return 0
+	}
+	return byRule(replicas, use)
+}
+
+// byRule is the worker replica rule for a target whose count is replicas:
+// the count while its namespace holds a ModelConfig and an Agent or a
+// session, else 0.
+func byRule(replicas int64, use usage) int64 {
+	if !use.models || !use.inUse {
 		return 0
 	}
 	return replicas

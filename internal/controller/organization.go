@@ -199,6 +199,10 @@ type Config struct {
 	Erasure ErasureConfig
 	// Flux is commit mode; the zero value keeps nothing in git's name.
 	Flux FluxConfig
+	// PublicNamespace is the platform public namespace, which
+	// PublicNamespaceReconciler keeps; the zero value keeps none. It needs
+	// Curated and SnapshotBucket.
+	PublicNamespace PublicNamespaceConfig
 }
 
 // CacheOptions limit what the manager caches: the organization namespaces,

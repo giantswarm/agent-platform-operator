@@ -16,11 +16,19 @@ snapshot objects, namespace and associated infrastructure resources.
 _Avoid_: Erasure, secure wipe
 
 **Curated copy**:
-An object in an organization namespace that the operator keeps equal to a
-curated source of the platform namespace, apart from the rewrites for each
-organization: a Harness, the WorkerPool with its ServiceAccount, an Agent, an
-AgentTemplate or a RemoteMCPServer.
+An object in an organization namespace, an organization's public namespace or
+the platform public namespace that the operator keeps equal to a curated
+source of the platform namespace, apart from the rewrites for each namespace:
+a Harness, the WorkerPool with its ServiceAccount, an Agent, an AgentTemplate
+or a RemoteMCPServer. Only an organization namespace gets the Agent,
+AgentTemplate and RemoteMCPServer copies.
 _Avoid_: Mirror
+
+**Platform public namespace**:
+The namespace `public-agents`, where the Agent Platform's own shared agents
+run, apart from the platform namespace (`kagent`), which runs the kagent
+components. No organization owns it, and it has no status. It is not an
+organization's public namespace (`public-agents-<name>`).
 
 **Orphaned organization**:
 An organization absent from the settled inventory of the Flux Kustomization that

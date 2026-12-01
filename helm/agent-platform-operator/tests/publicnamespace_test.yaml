@@ -1,0 +1,85 @@
+suite: platform public namespace
+templates:
+  - templates/deployment.yaml
+  - templates/rbac.yaml
+tests:
+  - it: passes no platform public namespace flag by default
+    template: templates/deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --platform-public-namespace=public-agents
+  - it: grants no Event writes by default
+    template: templates/rbac.yaml
+    asserts:
+      - containsDocument:
+          kind: Role
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: agent-platform-operator-public-namespace-events
+          namespace: default
+        not: true
+  - it: passes the namespace, its Harnesses and its worker count
+    template: templates/deployment.yaml
+    set: &public
+      curated.enabled: true
+      snapshots.bucket: agent-snapshots
+      erasure.kagent.target: grpc://kagent-controller.kagent.svc:8083
+      erasure.substrate.target: grpcs://ate-api.substrate.svc
+      erasure.substrate.audience: ate-api
+      platformPublicNamespace:
+        name: public-agents
+        harnesses: [kagent, claude]
+        workers:
+          replicas: 2
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --platform-public-namespace=public-agents
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --platform-public-namespace-harnesses=kagent,claude
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --platform-public-namespace-workers=2
+  - it: grants the Event writes that report the namespace's state in the namespace default only
+    template: templates/rbac.yaml
+    set: *public
+    asserts:
+      - containsDocument:
+          kind: Role
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: agent-platform-operator-public-namespace-events
+          namespace: default
+      - containsDocument:
+          kind: RoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: agent-platform-operator-public-namespace-events
+          namespace: default
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["events.k8s.io"]
+            resources: ["events"]
+            verbs: ["create", "patch"]
+        documentIndex: 0
+  - it: the Event Role grants create and patch on Events
+    template: templates/rbac.yaml
+    set: *public
+    documentIndex: 4
+    asserts:
+      - equal:
+          path: kind
+          value: Role
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["events.k8s.io"]
+              resources: ["events"]
+              verbs: ["create", "patch"]
+  - it: refuses the namespace without the curated copies
+    template: templates/deployment.yaml
+    set:
+      platformPublicNamespace.name: public-agents
+    asserts:
+      - failedTemplate:
+          errorMessage: "platformPublicNamespace.name needs curated.enabled: the namespace holds copies of the curated WorkerPool"
