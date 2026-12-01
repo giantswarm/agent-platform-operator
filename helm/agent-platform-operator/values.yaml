@@ -69,6 +69,19 @@ helmReleaseServiceAccount: kagent-flux
 # there.
 serviceAccountBindings: []  # @schema item: object; itemProperties: {"clusterRole": {"type": "string", "minLength": 1}, "serviceAccount": {"type": "object", "additionalProperties": false, "required": ["namespace", "name"], "properties": {"namespace": {"type": "string", "minLength": 1}, "name": {"type": "string", "minLength": 1}}}}; itemRequired: [clusterRole, serviceAccount]
 
+publicNamespace:
+  # -- The installation's "everyone": RBAC subjects bound to the ClusterRole
+  # `agent-platform:platform-user` in every organization's public namespace
+  # `public-agents-<name>`, by the RoleBinding `agent-platform:everyone`, so
+  # every person on the installation runs its agents and uses its MCP
+  # servers. The shape of the agent-platform chart's `tenants.platform.users`
+  # (`system:authenticated`, or the installation's OIDC group of every
+  # person), which that chart forwards here. An edit of the binding is
+  # reverted, and the operator gets `bind` on the ClusterRole. Empty binds
+  # none: the operator deletes its binding, and only the organization's
+  # admins reach the public namespace.
+  everyone: []  # @schema item: object; itemRequired: [kind, name]; itemProperties: {"apiGroup": {"type": "string"}, "kind": {"type": "string", "enum": ["User", "Group", "ServiceAccount"]}, "name": {"type": "string", "minLength": 1}, "namespace": {"type": "string"}}
+
 snapshots:
   # -- Bucket of the organizations' worker snapshots: an organization's
   # `status.capabilities.agentPlatform.snapshotPrefix` is

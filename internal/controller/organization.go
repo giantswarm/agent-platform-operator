@@ -1,20 +1,28 @@
 // Package controller reconciles each Organization (security.giantswarm.io)
-// whose spec.capabilities.agentPlatform.enabled is true into its organization
-// namespace.
+// whose spec.capabilities.agentPlatform.enabled is true into its two
+// namespaces: its organization namespace, where its members work, and its
+// public namespace, where it shares agents and MCP servers with every person
+// on the installation.
 //
-// The organization namespace is agents-<name>: an Organization is
-// cluster-scoped, so its name is unique in the cluster. The namespace is
-// labelled with the organization's name and UID. The reconciler reads it from
-// the API server, never from the cache, and writes only a namespace that
-// carries the organization's UID: a namespace of that name that another
-// writer created, or one left by an earlier Organization of the same name,
-// makes the organization AgentPlatformReady=False with reason NameTaken. A
-// name that does not fit in a namespace name (agents-<name> is a DNS label of
-// at most 63 characters) makes it AgentPlatformReady=False with reason
-// NamespaceNameInvalid, and it gets no namespace. The namespace has no
-// ownerReference.
+// The organization namespace is agents-<name> and the public namespace
+// public-agents-<name>: an Organization is cluster-scoped, so its name is
+// unique in the cluster. Both are labelled with the organization's name and
+// UID, and the public one with agent-platform.giantswarm.io/space: public
+// too. The reconciler reads each from the API server, never from the cache,
+// and writes only a namespace that carries the organization's UID: a
+// namespace of that name that another writer created, or one left by an
+// earlier Organization of the same name, makes the organization
+// AgentPlatformReady=False with reason NameTaken. A name that does not fit in
+// a namespace name (a DNS label of at most 63 characters: 56 characters of an
+// organization name for agents-<name>, 49 for public-agents-<name>) makes it
+// AgentPlatformReady=False with reason NamespaceNameInvalid, and it gets no
+// namespace of that name. A namespace has no ownerReference. The reconciler
+// keeps each namespace on its own: a cause or a failure in one stops nothing
+// in the other, and AgentPlatformReady is True only when both hold every
+// object.
 //
-// In the namespace the reconciler keeps, from the first reconcile on:
+// In each namespace the reconciler keeps, from the first reconcile on (the
+// public namespace's differences are named):
 //
 //   - the network policies copied from the platform namespace;
 //   - the agent chart's OCIRepository, whose url, interval and ref follow
@@ -28,36 +36,42 @@
 //   - the RoleBinding organization-admins (admins.go), which binds
 //     agent-platform:admin to the subjects of the organization's spec.admins,
 //     follows that list and is deleted when the list is empty;
+//   - in the public namespace only, the RoleBinding agent-platform:everyone
+//     (everyone.go), which binds agent-platform:platform-user to the
+//     installation's "everyone" subjects (Config.Everyone). The reconciler
+//     copies no member binding there, so only the admins publish;
 //   - read-only copies of the curated objects of the platform namespace
 //     (Config.Curated): the Harnesses the organization's
 //     spec.capabilities.agentPlatform.harnesses names, pointed at the
-//     organization's own
-//     pool and snapshot prefix with kagent's memory off; the curated
-//     WorkerPool with its ServiceAccount, scaled by the worker replica rule
-//     (workerReplicas); the Agents and AgentTemplates labelled
-//     agent-platform.giantswarm.io/curated=true, with the template's
-//     modelConfig set to the organization's default ModelConfig; and the
-//     curated RemoteMCPServers their tools name. An Agent or AgentTemplate is
-//     copied only when every object it refers to is a curated copy too
-//     (references.go). A copy follows its source and the
-//     default mark, an edit of it is reverted, and it goes when its source is
-//     no longer curated for the organization;
+//     namespace's own pool and at the organization's snapshot prefix
+//     (<prefix>/<harness>, <prefix>/public/<harness> in the public
+//     namespace) with kagent's memory off; the curated WorkerPool with its
+//     ServiceAccount, scaled by the worker replica rule (workerReplicas) on
+//     the namespace's own use; and, in the organization namespace only, the
+//     Agents and AgentTemplates labelled agent-platform.giantswarm.io/curated=true,
+//     with the template's modelConfig set to the organization's default
+//     ModelConfig, and the curated RemoteMCPServers their tools name. An
+//     Agent or AgentTemplate is copied only when every object it refers to
+//     is a curated copy too (references.go). A copy follows its source and
+//     the default mark, an edit of it is reverted, and it goes when its
+//     source is no longer curated for the organization;
 //   - the ResourceQuota on object counts (Config.ObjectQuota);
-//   - in commit mode (Config.Flux), the organization's Flux ServiceAccount
-//     and Kustomization in the Flux namespace, both named after the
-//     organization namespace and labelled with the organization's UID, and
-//     the RoleBinding organization-flux in the organization namespace, the
-//     ServiceAccount's only one. The Kustomization applies the
-//     organization's path in git into its namespace as that ServiceAccount.
+//   - in commit mode (Config.Flux), a Flux ServiceAccount and Kustomization
+//     in the Flux namespace for each namespace, both named after it and
+//     labelled with the organization's UID, and the RoleBinding
+//     organization-flux in the namespace, the ServiceAccount's only one. The
+//     Kustomization applies the organization's path in git (its public
+//     subdirectory for the public namespace) into its namespace as that
+//     ServiceAccount.
 //
 // The right to manage Organizations is bound by the installation: it binds
 // agent-platform:organizations-admin for the whole cluster. The reconciler
 // writes no binding for it.
 //
-// The reconciler writes the organization's namespace to the agentPlatform
-// entry of status.namespaces, what it observed to
+// The reconciler writes the organization namespace to the agentPlatform
+// entry of status.namespaces, the public namespace and what it observed to
 // status.capabilities.agentPlatform and its AgentPlatform conditions to
-// status.conditions, with a merge patch under an optimistic lock, so the
+// status.conditions, in one merge patch under an optimistic lock, so the
 // status fields and entries of other writers (organization-operator's
 // status.namespace and kaas entry of status.namespaces) stay.
 //
@@ -74,11 +88,12 @@
 // policy refuses it. Where the reconciler finds the switch off on an
 // organization with its finalizer all the same, it changes nothing, erases
 // nothing and sets AgentPlatformReady=False with reason AgentPlatformDisabled
-// (see reportSwitchOff). A deleted organization is erased in order (erase):
-// its Flux Kustomization or HelmReleases and its Agents; its sessions through
-// kagent, until Substrate holds no actor of it; its snapshot prefix, twice;
-// its namespace; its Flux ServiceAccount; then the finalizer goes. The
-// AgentPlatformErasing condition names the step.
+// (see reportSwitchOff). A deleted organization is erased in order (erase),
+// each step over both namespaces: its Flux Kustomizations or HelmReleases
+// and its Agents; its sessions through kagent, until Substrate holds no actor
+// of it; its snapshot prefix, twice; its namespaces; its Flux
+// ServiceAccounts; then the finalizer goes. The AgentPlatformErasing
+// condition names the step.
 //
 // The logic of the network policies, the OCIRepository, the Helm
 // ServiceAccount and the WorkerPool and Harness copies is agent-manager's
@@ -131,6 +146,9 @@ const (
 	// NamespacePrefix starts the name of an organization namespace:
 	// agents-<name>.
 	NamespacePrefix = "agents-"
+	// PublicNamespacePrefix starts the name of an organization's public
+	// namespace: public-agents-<name>.
+	PublicNamespacePrefix = "public-agents-"
 
 	managedByLabel = "app.kubernetes.io/managed-by"
 	managedByValue = "agent-platform-operator"
@@ -161,9 +179,13 @@ type Config struct {
 	HelmServiceAccount string
 	HelmClusterRole    string
 	// ServiceAccountBindings are the ClusterRoles bound in every
-	// organization namespace to a ServiceAccount of another namespace; empty
-	// binds none.
+	// organization namespace and public namespace to a ServiceAccount of
+	// another namespace; empty binds none.
 	ServiceAccountBindings []ServiceAccountBinding
+	// Everyone are the installation's "everyone" subjects, bound to
+	// PlatformUserClusterRole in every public namespace (ParseSubjects); empty
+	// binds none.
+	Everyone []rbacv1.Subject
 	// SnapshotBucket is the bucket of the snapshot prefix s3://<bucket>/<uid>;
 	// empty leaves the prefix empty. The curated copies need it.
 	SnapshotBucket string
@@ -492,10 +514,77 @@ func organizationNamespace(org *orgv1.Organization) string {
 	return ""
 }
 
+// space is one of the two namespaces of an organization: the organization
+// namespace agents-<name>, where its members work, or its public namespace
+// public-agents-<name>, where it shares agents and MCP servers with every
+// person on the installation.
+type space struct {
+	public bool
+}
+
+// spaces are an organization's namespaces, the organization namespace first:
+// its causes of AgentPlatformReady=False come first.
+var spaces = []space{{}, {public: true}}
+
+func (s space) String() string {
+	if s.public {
+		return "public namespace"
+	}
+	return "organization namespace"
+}
+
+// name is the name of org's namespace of s, or a cause of
+// AgentPlatformReady=False when that is not a valid namespace name (a DNS
+// label of at most 63 characters): org gets no namespace of s.
+func (s space) name(org *orgv1.Organization) (string, error) {
+	prefix := NamespacePrefix
+	if s.public {
+		prefix = PublicNamespacePrefix
+	}
+	name := prefix + org.Name
+	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
+		return "", &notReadyError{reason: reasonNamespaceNameInvalid, message: fmt.Sprintf("the organization gets no %s: %s is not a valid namespace name: %s", s, name, strings.Join(errs, "; "))}
+	}
+	return name, nil
+}
+
+// labels are the labels of org's namespace of s: a namespace is public only
+// with v1alpha1.SpaceLabel.
+func (s space) labels(org *orgv1.Organization) map[string]string {
+	l := map[string]string{
+		v1alpha1.OrganizationLabel:    org.Name,
+		v1alpha1.OrganizationUIDLabel: string(org.UID),
+		managedByLabel:                managedByValue,
+	}
+	if s.public {
+		l[v1alpha1.SpaceLabel] = v1alpha1.SpacePublic
+	}
+	return l
+}
+
+// recorded is the name of org's namespace of s that its status records, ""
+// when none: the agentPlatform entry of status.namespaces, or
+// status.capabilities.agentPlatform.publicNamespace.
+func (s space) recorded(org *orgv1.Organization) string {
+	if s.public {
+		return platformStatus(org).PublicNamespace
+	}
+	return organizationNamespace(org)
+}
+
+// record sets name as the namespace of s in status.
+func (s space) record(status *orgState, name string) {
+	if s.public {
+		status.PublicNamespace = name
+		return
+	}
+	status.Namespace = name
+}
+
 // orgState is the part of an Organization's status the reconciler writes:
-// status.capabilities.agentPlatform, the agentPlatform entry of
-// status.namespaces, and status.conditions, of which it sets the
-// AgentPlatform conditions only.
+// status.capabilities.agentPlatform (with the public namespace), the
+// agentPlatform entry of status.namespaces, and status.conditions, of which
+// it sets the AgentPlatform conditions only.
 type orgState struct {
 	orgv1.AgentPlatformStatus
 	// Namespace is the name of the agentPlatform entry of status.namespaces;
@@ -555,16 +644,27 @@ func (r *OrganizationReconciler) writeStatus(ctx context.Context, org *orgv1.Org
 	return nil
 }
 
-// reconcile finds or creates the organization namespace, records it in
-// status and keeps the objects in it.
+// reconcile keeps both namespaces of the organization, each on its own: a
+// cause of AgentPlatformReady=False or a failure in one stops nothing in the
+// other.
 func (r *OrganizationReconciler) reconcile(ctx context.Context, org *orgv1.Organization, status *orgState) error {
-	ns, err := r.namespace(ctx, org)
+	errs := make([]error, 0, len(spaces))
+	for _, s := range spaces {
+		errs = append(errs, r.reconcileSpace(ctx, org, s, status))
+	}
+	return errors.Join(errs...)
+}
+
+// reconcileSpace finds or creates the namespace of s, records it in status
+// and keeps the objects in it.
+func (r *OrganizationReconciler) reconcileSpace(ctx context.Context, org *orgv1.Organization, s space, status *orgState) error {
+	ns, err := r.namespace(ctx, org, s)
 	if err != nil {
 		return err
 	}
-	status.Namespace = ns.Name
+	s.record(status, ns.Name)
 	if ns.DeletionTimestamp != nil || ns.Status.Phase == corev1.NamespaceTerminating {
-		return &notReadyError{reason: reasonNamespaceTerminating, message: fmt.Sprintf("the organization namespace %s is terminating", ns.Name)}
+		return &notReadyError{reason: reasonNamespaceTerminating, message: fmt.Sprintf("the %s %s is terminating", s, ns.Name)}
 	}
 	var errs []error
 	if r.Config.Chart.URL != "" {
@@ -574,16 +674,19 @@ func (r *OrganizationReconciler) reconcile(ctx context.Context, org *orgv1.Organ
 		errs = append(errs, r.ensureServiceAccount(ctx, ns.Name, sa, ScopeNamespace), r.ensureHelmRoleBinding(ctx, ns.Name))
 	}
 	errs = append(errs, r.keepServiceAccountBindings(ctx, ns.Name), r.keepAdmins(ctx, org, ns.Name))
+	if s.public {
+		errs = append(errs, r.keepEveryone(ctx, ns.Name))
+	}
 	if !r.Config.NetworkPolicyGVK.Empty() {
 		for _, name := range r.Config.NetworkPolicies {
 			errs = append(errs, r.copyObject(ctx, r.Config.NetworkPolicyGVK, name, ns.Name))
 		}
 	}
 	if r.Config.Flux.commitMode() {
-		errs = append(errs, r.keepFlux(ctx, org, ns.Name))
+		errs = append(errs, r.keepFlux(ctx, org, ns.Name, s))
 	}
 	if r.Config.Curated.Enabled() {
-		errs = append(errs, r.keepCurated(ctx, org, ns.Name, status))
+		errs = append(errs, r.keepCurated(ctx, org, ns.Name, s, status))
 	}
 	// Last: until the quota controller records its usage, the quota refuses
 	// every object it counts.
@@ -653,11 +756,12 @@ func split(err error) (failed []error, notReady []*notReadyError) {
 	return []error{err}, nil
 }
 
-// namespace is the organization namespace agents-<name>, read from the API
-// server, or a new one. A namespace of that name without the organization's
-// UID is not the organization's: the reconciler does not take it over.
-func (r *OrganizationReconciler) namespace(ctx context.Context, org *orgv1.Organization) (*corev1.Namespace, error) {
-	name, err := namespaceName(org)
+// namespace is org's namespace of s, agents-<name> or public-agents-<name>,
+// read from the API server, or a new one. A namespace of that name without
+// the organization's UID is not the organization's: the reconciler does not
+// take it over.
+func (r *OrganizationReconciler) namespace(ctx context.Context, org *orgv1.Organization, s space) (*corev1.Namespace, error) {
+	name, err := s.name(org)
 	if err != nil {
 		return nil, err
 	}
@@ -671,30 +775,12 @@ func (r *OrganizationReconciler) namespace(ctx context.Context, org *orgv1.Organ
 	case !apierrors.IsNotFound(err):
 		return nil, fmt.Errorf("get the namespace %s: %w", name, err)
 	}
-	ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-		Name: name,
-		Labels: map[string]string{
-			v1alpha1.OrganizationLabel:    org.Name,
-			v1alpha1.OrganizationUIDLabel: string(org.UID),
-			managedByLabel:                managedByValue,
-		},
-	}}
+	ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: s.labels(org)}}
 	if err := r.Client.Create(ctx, ns, client.FieldOwner(fieldManager)); err != nil {
-		return nil, fmt.Errorf("create the organization namespace %s: %w", name, err)
+		return nil, fmt.Errorf("create the %s %s: %w", s, name, err)
 	}
-	logf.FromContext(ctx).Info("organization namespace created", "namespace", ns.Name)
+	logf.FromContext(ctx).Info(s.String()+" created", "namespace", ns.Name)
 	return ns, nil
-}
-
-// namespaceName is the name of org's namespace, agents-<name>, or a cause of
-// AgentPlatformReady=False when that is not a valid namespace name (a DNS
-// label of at most 63 characters): org gets no namespace.
-func namespaceName(org *orgv1.Organization) (string, error) {
-	name := NamespacePrefix + org.Name
-	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
-		return "", &notReadyError{reason: reasonNamespaceNameInvalid, message: fmt.Sprintf("the organization gets no namespace: %s is not a valid namespace name: %s", name, strings.Join(errs, "; "))}
-	}
-	return name, nil
 }
 
 func (r *OrganizationReconciler) snapshotPrefix(org *orgv1.Organization) string {

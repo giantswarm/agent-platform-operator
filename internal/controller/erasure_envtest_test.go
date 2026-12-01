@@ -24,6 +24,7 @@ import (
 	orgv1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 
 	"github.com/giantswarm/agent-platform-operator/api/v1alpha1"
+	"github.com/giantswarm/agent-platform-operator/internal/controller"
 	"github.com/giantswarm/agent-platform-operator/internal/grpcwire"
 	"github.com/giantswarm/agent-platform-operator/internal/grpcwire/grpcwiretest"
 	"github.com/giantswarm/agent-platform-operator/internal/kagent"
@@ -537,7 +538,8 @@ func (f *fakeBucket) DeletePrefix(_ context.Context, prefix string) error {
 // observed is what the erasure observer saw.
 type observed struct {
 	// workloadsAtSessions is the number of Kustomizations, HelmReleases and
-	// Agents of the organization at its first session listing.
+	// Agents of the organization, in both its namespaces, at its first
+	// session listing.
 	workloadsAtSessions *int
 }
 
@@ -545,23 +547,27 @@ type observed struct {
 // in the Kubernetes API, until the test ends, and stands in for the
 // controllers envtest does not run: it removes the hold finalizer from each
 // of held once its deletion is recorded, and finalizes the organization
-// namespace. It also records each change of the WorkerPool copy's replicas,
-// the first one before it returns, so the replicas before the deletion are
-// recorded however soon the erasure scales the pool, and counts the
-// workloads left at the first session listing.
+// namespace ns and the public namespace, each logged under its own name. It
+// also records each change of the WorkerPool copy's replicas in ns, the first
+// one before it returns, so the replicas before the deletion are recorded
+// however soon the erasure scales the pool, and counts the workloads left at
+// the first session listing.
 func (c *cluster) observeErasure(t *testing.T, org *orgv1.Organization, ns string, held ...client.Object) *observed {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	seen := &observed{}
+	public := controller.PublicNamespacePrefix + org.Name
 	var once sync.Once
 	c.sessions.onList = func(namespace string) {
-		if namespace != ns && namespace != "" {
+		if namespace != ns && namespace != public && namespace != "" {
 			return
 		}
 		once.Do(func() {
-			n := c.count(kustomizationGVK, fluxNS, client.MatchingLabels{v1alpha1.OrganizationUIDLabel: string(org.UID)}) +
-				c.count(helmReleaseGVK, ns, nil) + c.count(agentGVK, ns, nil)
+			n := c.count(kustomizationGVK, fluxNS, client.MatchingLabels{v1alpha1.OrganizationUIDLabel: string(org.UID)})
+			for _, in := range []string{ns, public} {
+				n += c.count(helmReleaseGVK, in, nil) + c.count(agentGVK, in, nil)
+			}
 			seen.workloadsAtSessions = &n
 		})
 	}
@@ -596,20 +602,23 @@ func (c *cluster) observeErasure(t *testing.T, org *orgv1.Organization, ns strin
 				if _, ok := o.(*corev1.ServiceAccount); ok {
 					what = evFluxSADeleted
 				}
-				if !recorded[what] && c.deleting(ctx, o) {
-					c.log.add(what, ns, o.GetName())
-					recorded[what] = true
+				// A Flux object is named after its namespace: logged under it.
+				if !recorded[what+" "+o.GetName()] && c.deleting(ctx, o) {
+					c.log.add(what, o.GetName(), o.GetName())
+					recorded[what+" "+o.GetName()] = true
 					c.release(ctx, o)
 				}
 			}
-			namespace := &corev1.Namespace{}
-			if err := c.admin.Get(ctx, client.ObjectKey{Name: ns}, namespace); err == nil && namespace.DeletionTimestamp != nil {
-				if !recorded[evNamespaceDeleted] {
-					c.log.add(evNamespaceDeleted, ns, "")
-					recorded[evNamespaceDeleted] = true
+			for _, name := range []string{ns, public} {
+				namespace := &corev1.Namespace{}
+				if err := c.admin.Get(ctx, client.ObjectKey{Name: name}, namespace); err == nil && namespace.DeletionTimestamp != nil {
+					if !recorded[evNamespaceDeleted+" "+name] {
+						c.log.add(evNamespaceDeleted, name, "")
+						recorded[evNamespaceDeleted+" "+name] = true
+					}
+					namespace.Spec.Finalizers = nil
+					_ = c.admin.SubResource("finalize").Update(ctx, namespace)
 				}
-				namespace.Spec.Finalizers = nil
-				_ = c.admin.SubResource("finalize").Update(ctx, namespace)
 			}
 			recordReplicas(ctx)
 		}

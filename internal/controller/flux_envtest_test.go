@@ -34,26 +34,10 @@ func fluxCases(t *testing.T, c *cluster) {
 
 		// Both named after the organization namespace, with the label the
 		// erasure selects them by.
-		labels := map[string]string{
-			v1alpha1.OrganizationUIDLabel:  string(org.UID),
-			v1alpha1.OrganizationLabel:     "git",
-			controller.ObjectLabel:         controller.ScopeFlux,
-			"app.kubernetes.io/managed-by": "agent-platform-operator",
-		}
+		labels := fluxObjectLabels(org)
 		k := c.eventually(t, kustomizationGVK, fluxNS, ns, nil)
 		assert.Equal(t, labels, k.GetLabels())
-		assert.Equal(t, map[string]any{
-			intervalField:        fluxInterval,
-			"path":               "./agent-platform/organizations/git",
-			"prune":              true,
-			"deletionPolicy":     "WaitForTermination",
-			"suspend":            false,
-			"force":              false,
-			"sourceRef":          map[string]any{kindField: fluxSourceKind, nameField: fluxSource, "namespace": fluxNS},
-			"decryption":         map[string]any{"provider": "sops", "secretRef": nameRef(sopsSecret)},
-			"serviceAccountName": ns,
-			"targetNamespace":    ns,
-		}, k.Object["spec"])
+		assert.Equal(t, kustomizationSpec("./agent-platform/organizations/git", ns), k.Object["spec"])
 		sa := &corev1.ServiceAccount{}
 		require.NoError(t, c.admin.Get(t.Context(), client.ObjectKey{Namespace: fluxNS, Name: ns}, sa))
 		assert.Equal(t, labels, sa.Labels)
@@ -187,7 +171,7 @@ func fluxCases(t *testing.T, c *cluster) {
 				}
 				assert.Equal(ct, orgv1.AgentPlatformErasingWorkloads, erasureStep(got))
 			}, timeout, tick)
-			require.Len(t, c.namespacesOf(t, org), 1, "the namespace went while the %s was unlabelled", kind)
+			require.Len(t, c.namespacesOf(t, org), 2, "a namespace went while the %s was unlabelled", kind)
 		}
 		restore := func(l map[string]string) {
 			l[v1alpha1.OrganizationUIDLabel] = string(org.UID)
@@ -208,6 +192,7 @@ func fluxCases(t *testing.T, c *cluster) {
 		// Both labels back, the erasure ends.
 		editSA(restore)
 		c.finalizeNamespaceWhenDeleted(t, ns)
+		c.finalizeNamespaceWhenDeleted(t, controller.PublicNamespacePrefix+org.Name)
 		c.gone(t, org)
 		err := c.admin.Get(t.Context(), saKey, &corev1.ServiceAccount{})
 		assert.True(t, apierrors.IsNotFound(err), "the Flux ServiceAccount outlived the organization: %v", err)
@@ -259,9 +244,10 @@ func fluxCases(t *testing.T, c *cluster) {
 			require.Len(t, c.namespacesOf(t, org), namespaces)
 		}
 		require.NoError(t, c.admin.Delete(t.Context(), org))
-		waitsFor("Kustomization", orgv1.AgentPlatformErasingWorkloads, 1)
+		waitsFor("Kustomization", orgv1.AgentPlatformErasingWorkloads, 2)
 
 		c.finalizeNamespaceWhenDeleted(t, ns)
+		c.finalizeNamespaceWhenDeleted(t, controller.PublicNamespacePrefix+org.Name)
 		c.release(t.Context(), kustomization)
 		waitsFor("ServiceAccount", orgv1.AgentPlatformErasingOutsideObjects, 0)
 
@@ -429,6 +415,35 @@ func fluxCases(t *testing.T, c *cluster) {
 		c.orphaned(t, org, metav1.ConditionTrue, orgv1.AgentPlatformOrphanedDeleteMerged)
 		c.replicas(t, ns, 0)
 	})
+}
+
+// fluxObjectLabels are the labels of org's Kustomizations and Flux
+// ServiceAccounts in the Flux namespace.
+func fluxObjectLabels(org *orgv1.Organization) map[string]string {
+	return map[string]string{
+		v1alpha1.OrganizationUIDLabel: string(org.UID),
+		v1alpha1.OrganizationLabel:    org.Name,
+		controller.ObjectLabel:        controller.ScopeFlux,
+		managedByLabel:                operatorName,
+	}
+}
+
+// kustomizationSpec is the spec of an organization's Kustomization that
+// applies path into ns as the Flux ServiceAccount named ns, as the API server
+// keeps it.
+func kustomizationSpec(path, ns string) map[string]any {
+	return map[string]any{
+		intervalField:        fluxInterval,
+		"path":               path,
+		"prune":              true,
+		"deletionPolicy":     "WaitForTermination",
+		"suspend":            false,
+		"force":              false,
+		"sourceRef":          map[string]any{kindField: fluxSourceKind, nameField: fluxSource, "namespace": fluxNS},
+		"decryption":         map[string]any{"provider": "sops", "secretRef": nameRef(sopsSecret)},
+		"serviceAccountName": ns,
+		"targetNamespace":    ns,
+	}
 }
 
 // organizationEntry is Flux's inventory entry of the Organization name: the

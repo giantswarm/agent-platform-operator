@@ -13,16 +13,24 @@ const (
 	// keeps.
 	DisplayNameAnnotation = "agent-platform.giantswarm.io/display-name"
 
-	// OrganizationLabel is on the organization namespace and on the
-	// organization's objects in the Flux namespace: the name of its
-	// Organization.
+	// OrganizationLabel is on the organization namespace, on the public
+	// namespace and on the organization's objects in the Flux namespace: the
+	// name of its Organization.
 	OrganizationLabel = "agent-platform.giantswarm.io/organization"
-	// OrganizationUIDLabel is on the organization namespace and on the
-	// organization's objects in the Flux namespace: the UID of its
-	// Organization. The operator writes only a namespace that carries its
-	// organization's UID, so it never takes over a namespace of the same name
-	// that another writer created.
+	// OrganizationUIDLabel is on the organization namespace, on the public
+	// namespace and on the organization's objects in the Flux namespace: the
+	// UID of its Organization. The operator writes only a namespace that
+	// carries its organization's UID, so it never takes over a namespace of
+	// the same name that another writer created.
 	OrganizationUIDLabel = "agent-platform.giantswarm.io/organization-uid"
+	// SpaceLabel, set to SpacePublic, is on the organization's public
+	// namespace public-agents-<name>, where it shares agents and MCP servers
+	// with every person on the installation. A namespace is public only with
+	// it: the organization namespace agents-<name> carries no SpaceLabel. Only
+	// the operator sets it.
+	SpaceLabel = "agent-platform.giantswarm.io/space"
+	// SpacePublic is the value of SpaceLabel on a public namespace.
+	SpacePublic = "public"
 
 	// CuratedLabel, set to "true" on an Agent or AgentTemplate in the platform
 	// namespace, makes it curated: the operator copies it, read-only, into

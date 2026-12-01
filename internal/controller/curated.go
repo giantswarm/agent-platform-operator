@@ -107,26 +107,39 @@ func (c *curated) kept(gvk schema.GroupVersionKind, name string) {
 	c.keep[gvk][name] = true
 }
 
-// keepCurated keeps the curated copies in ns: the Harnesses
-// spec.capabilities.agentPlatform.harnesses names, the WorkerPool, and the
-// curated Agents and AgentTemplates whose references are all met, with the
-// AgentTemplates and RemoteMCPServers they refer to (references.go). It sets
-// the organization's AgentPlatformDefaultModelConfigured condition in status,
-// and removes the copies whose source is no longer curated for the organization
-// or whose references are no longer met.
-func (r *OrganizationReconciler) keepCurated(ctx context.Context, org *orgv1.Organization, ns string, status *orgState) error {
+// keepCurated keeps the curated copies in ns, org's namespace of s: the
+// Harnesses spec.capabilities.agentPlatform.harnesses names, the WorkerPool,
+// and, in the organization namespace only, the curated Agents and
+// AgentTemplates whose references are all met, with the AgentTemplates and
+// RemoteMCPServers they refer to (references.go). In the organization
+// namespace it sets the organization's AgentPlatformDefaultModelConfigured
+// condition in status. It removes the copies whose source is no longer
+// curated for the organization or whose references are no longer met.
+func (r *OrganizationReconciler) keepCurated(ctx context.Context, org *orgv1.Organization, ns string, s space, status *orgState) error {
 	c := r.Config.Curated
 	models, err := r.modelConfigs(ctx, ns)
 	if err != nil {
 		// Unknown: no copy changes and the pool keeps its replicas.
 		return err
 	}
-	defaultModel, cond := defaultModelConfig(models, ns, org.Generation)
-	meta.SetStatusCondition(&status.Conditions, cond)
+	var defaultModel string
+	if !s.public {
+		// The condition is of the curated Agents, which the public namespace
+		// does not hold.
+		var cond metav1.Condition
+		defaultModel, cond = defaultModelConfig(models, ns, org.Generation)
+		meta.SetStatusCondition(&status.Conditions, cond)
+	}
 
 	prefix := r.snapshotPrefix(org)
 	if prefix == "" {
 		return errors.New("the curated Harnesses are not copied: the operator has no snapshot bucket")
+	}
+	// The public namespace's snapshots are inside the organization's prefix,
+	// which the erasure deletes.
+	location := prefix
+	if s.public {
+		location += "/public"
 	}
 	k := &curated{keep: map[schema.GroupVersionKind]map[string]bool{}, complete: map[schema.GroupVersionKind]bool{}}
 	var errs []error
@@ -135,17 +148,23 @@ func (r *OrganizationReconciler) keepCurated(ctx context.Context, org *orgv1.Org
 	for _, name := range platformSpec(org).Harnesses {
 		k.kept(c.harness(), name)
 		err := r.copyCurated(ctx, ns, c.harness(), name, func(spec map[string]any) error {
-			return rewriteHarness(spec, c.WorkerPool, prefix+"/"+name)
+			return rewriteHarness(spec, c.WorkerPool, location+"/"+name)
 		})
 		harnesses[name] = verdictOf(err, "the copy of the Harness "+name)
 		errs = append(errs, err)
 	}
 	k.complete[c.harness()] = true
 
+	// The public namespace gets no curated Agent, AgentTemplate or
+	// RemoteMCPServer: the organization has them in its organization
+	// namespace, on its own key. An empty set keeps none there, and the
+	// copies of those kinds go.
 	set := newCuratedSet(harnesses)
-	for _, kind := range []schema.GroupVersionKind{c.agent(), c.template(), c.server()} {
-		items, err := r.curatedSources(ctx, kind)
-		set.add(kind.Kind, items, err)
+	if !s.public {
+		for _, kind := range []schema.GroupVersionKind{c.agent(), c.template(), c.server()} {
+			items, err := r.curatedSources(ctx, kind)
+			set.add(kind.Kind, items, err)
+		}
 	}
 	set.write = func(ctx context.Context, kind string, src *unstructured.Unstructured) error {
 		return r.ensureCurated(ctx, ns, src, func(spec map[string]any) error {
@@ -184,8 +203,9 @@ func (r *OrganizationReconciler) keepCurated(ctx context.Context, org *orgv1.Org
 	return errors.Join(errs...)
 }
 
-// usage is what the organization namespace holds that the worker replica rule
-// reads.
+// usage is what one of the organization's namespaces holds that the worker
+// replica rule reads: the pool of each namespace follows its own use, so an
+// empty public namespace runs no worker.
 type usage struct {
 	// models: the namespace holds a ModelConfig.
 	models bool

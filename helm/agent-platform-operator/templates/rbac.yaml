@@ -2,7 +2,8 @@
 The operator's own permissions.
 
 RBAC cannot select namespaces by label, so the ClusterRole lets the
-ServiceAccount create namespaces and write RoleBindings, ServiceAccounts,
+ServiceAccount create namespaces (an organization's agents-<name> and
+public-agents-<name>) and write RoleBindings, ServiceAccounts,
 OCIRepositories (updates only of the agent chart's name), network policies
 and ResourceQuotas in every namespace, and
 with curated.enabled write and delete Agents, AgentTemplates, Harnesses,
@@ -33,9 +34,12 @@ The operator binds these ClusterRoles and nothing else: `bind` on those
 names, no `escalate`, no cluster-admin. agent-platform-tenant-flux for
 the organization's Helm ServiceAccount, agent-platform:organization-flux for
 the organization's Flux ServiceAccount (commit mode), each
-serviceAccountBindings ClusterRole for its ServiceAccount, and
+serviceAccountBindings ClusterRole for its ServiceAccount,
 agent-platform:admin for the organization's admins (spec.admins, by the
-RoleBinding organization-admins), in the organization namespace only.
+RoleBinding organization-admins), in the organization's namespaces only, and
+agent-platform:platform-user for the installation's "everyone"
+(publicNamespace.everyone, by the RoleBinding agent-platform:everyone), in
+the organization's public namespace only.
 */}}
 {{- $netpol := include "networkPolicyResource" . | default "{}" | fromJson }}
 apiVersion: rbac.authorization.k8s.io/v1
@@ -53,14 +57,14 @@ rules:
   - apiGroups: ["security.giantswarm.io"]
     resources: ["organizations/status"]
     verbs: ["patch"]
-  # The organization namespaces agents-<name>: created, read by name,
-  # deleted by the erasure.
+  # The organization namespaces agents-<name> and the public namespaces
+  # public-agents-<name>: created, read by name, deleted by the erasure.
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch", "create", "delete"]
-  # The Helm, Flux, ServiceAccountBinding and admins bindings of the
-  # organization namespaces are written; the others there are read, for a name the
-  # operator needs.
+  # The Helm, Flux, ServiceAccountBinding, admins and "everyone" bindings of
+  # the organizations' namespaces are written; the others there are read, for a
+  # name the operator needs.
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["rolebindings"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
@@ -69,6 +73,7 @@ rules:
     resourceNames:
       - "agent-platform-tenant-flux"
       - "agent-platform:admin"
+      - "agent-platform:platform-user"
       {{- if .Values.commitMode.sourceRef.name }}
       - {{ .Values.commitMode.clusterRole | quote }}
       {{- end }}

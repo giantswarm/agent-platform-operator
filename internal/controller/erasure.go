@@ -184,59 +184,64 @@ func (r *OrganizationReconciler) erase(ctx context.Context, org *orgv1.Organizat
 	return reconcile.Result{}, nil
 }
 
-// eraseStep runs step.
+// eraseStep runs step over both namespaces of the organization.
 func (r *OrganizationReconciler) eraseStep(ctx context.Context, org *orgv1.Organization, status *orgState, step string) (*waiting, error) {
-	ns, err := r.erasedNamespace(ctx, org)
-	if err != nil {
-		return nil, err
+	// Empty for a namespace the organization never had.
+	namespaces := make([]string, 0, len(spaces))
+	for _, s := range spaces {
+		ns, err := r.erasedNamespace(ctx, org, s)
+		if err != nil {
+			return nil, err
+		}
+		namespaces = append(namespaces, ns)
 	}
 	switch step {
 	case orgv1.AgentPlatformErasingWorkloads:
-		if err := r.scaleWorkers(ctx, org, status, ns); err != nil {
+		if err := r.scaleWorkers(ctx, org, status, namespaces); err != nil {
 			return nil, err
 		}
-		return r.eraseWorkloads(ctx, org, ns)
+		return r.eraseWorkloads(ctx, org, namespaces)
 	case orgv1.AgentPlatformErasingSessions:
-		if err := r.scaleWorkers(ctx, org, status, ns); err != nil {
+		if err := r.scaleWorkers(ctx, org, status, namespaces); err != nil {
 			return nil, err
 		}
-		return r.eraseSessions(ctx, ns)
+		return r.eraseSessions(ctx, namespaces)
 	case orgv1.AgentPlatformErasingSnapshots:
-		if err := r.scaleWorkers(ctx, org, status, ns); err != nil {
+		if err := r.scaleWorkers(ctx, org, status, namespaces); err != nil {
 			return nil, err
 		}
 		return r.eraseSnapshots(ctx, org, status)
 	case orgv1.AgentPlatformErasingNamespace:
 		return r.eraseNamespace(ctx, org)
 	case orgv1.AgentPlatformErasingOutsideObjects:
-		return r.eraseOutsideObjects(ctx, org, ns)
+		return r.eraseOutsideObjects(ctx, org, namespaces)
 	}
 	return nil, fmt.Errorf("unknown cleanup step %q", step)
 }
 
-// erasedNamespace is the name of the organization namespace: agents-<name>
-// while that namespace carries the organization's UID, else the one the
-// agentPlatform entry of status.namespaces records (empty when none was ever
+// erasedNamespace is the name of org's namespace of s: agents-<name> or
+// public-agents-<name> while that namespace carries the organization's UID,
+// else the one its status records (s.recorded; empty when none was ever
 // created). kagent and Substrate key the organization's sessions and actors by
-// that name, also once it is gone. A namespace agents-<name> without the
+// that name, also once it is gone. A namespace of that name without the
 // organization's UID is never erased. When the status records that name, it
 // fails the step: the name is fixed, so the steps would delete another writer's
 // workloads and sessions there. A person deletes it, or restores the label; the
 // step is retried. When the status records none, the name was taken before the
 // organization had a namespace, and there is nothing of the organization there.
-func (r *OrganizationReconciler) erasedNamespace(ctx context.Context, org *orgv1.Organization) (string, error) {
-	name, err := namespaceName(org)
+func (r *OrganizationReconciler) erasedNamespace(ctx context.Context, org *orgv1.Organization, s space) (string, error) {
+	name, err := s.name(org)
 	if err != nil {
-		return organizationNamespace(org), nil //nolint:nilerr // such an organization never had a namespace
+		return s.recorded(org), nil //nolint:nilerr // such an organization never had that namespace
 	}
 	ns := &corev1.Namespace{}
 	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: name}, ns); apierrors.IsNotFound(err) {
-		return organizationNamespace(org), nil
+		return s.recorded(org), nil
 	} else if err != nil {
 		return "", fmt.Errorf("get the namespace %s: %w", name, err)
 	}
 	if ns.Labels[v1alpha1.OrganizationUIDLabel] != string(org.UID) {
-		if organizationNamespace(org) == "" {
+		if s.recorded(org) == "" {
 			// The organization never had it: the name was taken before.
 			return "", nil
 		}
@@ -246,13 +251,13 @@ func (r *OrganizationReconciler) erasedNamespace(ctx context.Context, org *orgv1
 	return name, nil
 }
 
-// ownNamespace is the namespace agents-<name> when it carries the
-// organization's UID, or nil: absent, another writer's, or a name that is
-// not a valid namespace name.
-func (r *OrganizationReconciler) ownNamespace(ctx context.Context, org *orgv1.Organization) (*corev1.Namespace, error) {
-	name, err := namespaceName(org)
+// ownNamespace is org's namespace of s when it carries the organization's
+// UID, or nil: absent, another writer's, or a name that is not a valid
+// namespace name.
+func (r *OrganizationReconciler) ownNamespace(ctx context.Context, org *orgv1.Organization, s space) (*corev1.Namespace, error) {
+	name, err := s.name(org)
 	if err != nil {
-		return nil, nil //nolint:nilerr // such an organization never had a namespace
+		return nil, nil //nolint:nilerr // such an organization never had that namespace
 	}
 	ns := &corev1.Namespace{}
 	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: name}, ns); apierrors.IsNotFound(err) {
@@ -266,10 +271,21 @@ func (r *OrganizationReconciler) ownNamespace(ctx context.Context, org *orgv1.Or
 	return ns, nil
 }
 
-// scaleWorkers keeps the organization's WorkerPool copy at the worker replica
-// rule's count for a deleted organization: its replicas until its sessions
-// are gone, so kagent can suspend its actors, and 0 after.
-func (r *OrganizationReconciler) scaleWorkers(ctx context.Context, org *orgv1.Organization, status *orgState, ns string) error {
+// scaleWorkers keeps the WorkerPool copy of each of the organization's
+// namespaces at the worker replica rule's count for a deleted organization:
+// its replicas until its sessions are gone, so kagent can suspend its actors,
+// and 0 after.
+func (r *OrganizationReconciler) scaleWorkers(ctx context.Context, org *orgv1.Organization, status *orgState, namespaces []string) error {
+	errs := make([]error, 0, len(namespaces))
+	for _, ns := range namespaces {
+		errs = append(errs, r.scalePool(ctx, org, status, ns))
+	}
+	return errors.Join(errs...)
+}
+
+// scalePool keeps the WorkerPool copy in ns at the worker replica rule's
+// count for the deleted organization.
+func (r *OrganizationReconciler) scalePool(ctx context.Context, org *orgv1.Organization, status *orgState, ns string) error {
 	c := r.Config.Curated
 	if !c.Enabled() || ns == "" {
 		return nil
@@ -298,11 +314,11 @@ func (r *OrganizationReconciler) scaleWorkers(ctx context.Context, org *orgv1.Or
 	return nil
 }
 
-// eraseWorkloads deletes the organization's Flux Kustomization and waits
-// until it is gone, then deletes the HelmReleases left in the namespace (all
-// of them where there is no Kustomization) and its Agents, and waits until
-// they are gone.
-func (r *OrganizationReconciler) eraseWorkloads(ctx context.Context, org *orgv1.Organization, ns string) (*waiting, error) {
+// eraseWorkloads deletes the organization's Flux Kustomizations and waits
+// until they are gone, then deletes the HelmReleases left in its namespaces
+// (all of them where there is no Kustomization) and their Agents, and waits
+// until they are gone. Empty names in namespaces are skipped.
+func (r *OrganizationReconciler) eraseWorkloads(ctx context.Context, org *orgv1.Organization, namespaces []string) (*waiting, error) {
 	e, f := r.Config.Erasure, r.Config.Flux
 	// The organization's Flux objects are searched in the Flux namespace
 	// only: the UID label elsewhere names nothing the operator created.
@@ -311,62 +327,95 @@ func (r *OrganizationReconciler) eraseWorkloads(ctx context.Context, org *orgv1.
 		if err != nil || len(left) > 0 {
 			return r.waitFor(left), err
 		}
-		// Before the namespace step, for both: a Flux object the label no
-		// longer finds holds the namespace, whose RoleBinding it needs.
+		// Before the namespace step, for both kinds: a Flux object the label
+		// no longer finds holds the namespace, whose RoleBinding it needs.
 		if f.commitMode() {
-			left, err := r.unlabelled(ctx, object(f.Kustomization), org, ns)
-			if err != nil || len(left) > 0 {
-				return r.waitFor(left), err
+			left = nil
+			for _, ns := range namespaces {
+				terminating, err := r.unlabelled(ctx, object(f.Kustomization), org, ns)
+				if err != nil {
+					return nil, err
+				}
+				left = append(left, terminating...)
 			}
-			if _, err := r.unlabelled(ctx, &corev1.ServiceAccount{}, org, ns); err != nil {
-				return nil, err
+			if len(left) > 0 {
+				return r.waitFor(left), nil
+			}
+			for _, ns := range namespaces {
+				if _, err := r.unlabelled(ctx, &corev1.ServiceAccount{}, org, ns); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
-	if ns == "" {
-		return nil, nil
-	}
 	for _, gvk := range []schema.GroupVersionKind{e.HelmRelease, e.Agent} {
-		left, err := r.deleteAll(ctx, gvk, ns, nil)
-		if err != nil || len(left) > 0 {
-			return r.waitFor(left), err
+		var left []string
+		for _, ns := range namespaces {
+			if ns == "" {
+				// deleteAll would delete in every namespace.
+				continue
+			}
+			gone, err := r.deleteAll(ctx, gvk, ns, nil)
+			if err != nil {
+				return nil, err
+			}
+			left = append(left, gone...)
+		}
+		if len(left) > 0 {
+			return r.waitFor(left), nil
 		}
 	}
 	return nil, nil
 }
 
-// eraseSessions deletes every session of the organization's Agents through
-// kagent, until none is left, then waits until Substrate holds no actor of
-// the organization: once none is left, no snapshot upload starts.
-func (r *OrganizationReconciler) eraseSessions(ctx context.Context, ns string) (*waiting, error) {
+// eraseSessions deletes every session of the Agents of the organization's
+// namespaces through kagent, until none is left, then waits until Substrate
+// holds no actor of either: once none is left, no snapshot upload starts.
+// Empty names in namespaces are skipped.
+func (r *OrganizationReconciler) eraseSessions(ctx context.Context, namespaces []string) (*waiting, error) {
 	e := r.Config.Erasure
-	if ns == "" {
-		return nil, nil
-	}
 	if e.Sessions != nil {
-		ids, err := e.Sessions.List(ctx, ns)
-		if err != nil {
-			return nil, err
+		var deleted []string
+		for _, ns := range namespaces {
+			if ns == "" {
+				continue
+			}
+			ids, err := e.Sessions.List(ctx, ns)
+			if err != nil {
+				return nil, err
+			}
+			var errs []error
+			for _, id := range ids {
+				errs = append(errs, e.Sessions.Delete(ctx, id))
+			}
+			if err := errors.Join(errs...); err != nil {
+				return nil, err
+			}
+			if len(ids) > 0 {
+				deleted = append(deleted, fmt.Sprintf("%d sessions of %s", len(ids), ns))
+			}
 		}
-		var errs []error
-		for _, id := range ids {
-			errs = append(errs, e.Sessions.Delete(ctx, id))
-		}
-		if err := errors.Join(errs...); err != nil {
-			return nil, err
-		}
-		if len(ids) > 0 {
+		if len(deleted) > 0 {
 			// kagent deletes a session asynchronously: list again.
-			return &waiting{message: fmt.Sprintf("%d sessions of %s deleted; waiting until none is left", len(ids), ns), after: e.Poll}, nil
+			return &waiting{message: strings.Join(deleted, ", ") + " deleted; waiting until none is left", after: e.Poll}, nil
 		}
 	}
 	if e.Actors != nil {
-		n, err := e.Actors.Count(ctx, ns)
-		if err != nil {
-			return nil, err
+		var left []string
+		for _, ns := range namespaces {
+			if ns == "" {
+				continue
+			}
+			n, err := e.Actors.Count(ctx, ns)
+			if err != nil {
+				return nil, err
+			}
+			if n > 0 {
+				left = append(left, fmt.Sprintf("%d Substrate actors left in %s", n, ns))
+			}
 		}
-		if n > 0 {
-			return &waiting{message: fmt.Sprintf("%d Substrate actors left in %s", n, ns), after: e.Poll}, nil
+		if len(left) > 0 {
+			return &waiting{message: strings.Join(left, ", "), after: e.Poll}, nil
 		}
 	}
 	return nil, nil
@@ -408,26 +457,34 @@ func (r *OrganizationReconciler) eraseSnapshots(ctx context.Context, org *orgv1.
 	return nil, e.Snapshots.DeletePrefix(ctx, prefix)
 }
 
-// eraseNamespace deletes the organization namespace and waits until it is
-// gone.
+// eraseNamespace deletes the organization's namespaces and waits until they
+// are gone.
 func (r *OrganizationReconciler) eraseNamespace(ctx context.Context, org *orgv1.Organization) (*waiting, error) {
-	ns, err := r.ownNamespace(ctx, org)
-	if err != nil || ns == nil {
-		return nil, err
-	}
-	if ns.DeletionTimestamp == nil {
-		if err := r.Client.Delete(ctx, ns); client.IgnoreNotFound(err) != nil {
-			return nil, fmt.Errorf("delete Namespace %s: %w", ns.Name, err)
+	var left []string
+	for _, s := range spaces {
+		ns, err := r.ownNamespace(ctx, org, s)
+		if err != nil {
+			return nil, err
 		}
-		logf.FromContext(ctx).Info("organization namespace deleted", "namespace", ns.Name)
+		if ns == nil {
+			continue
+		}
+		if ns.DeletionTimestamp == nil {
+			if err := r.Client.Delete(ctx, ns); client.IgnoreNotFound(err) != nil {
+				return nil, fmt.Errorf("delete Namespace %s: %w", ns.Name, err)
+			}
+			logf.FromContext(ctx).Info(s.String()+" deleted", "namespace", ns.Name)
+		}
+		left = append(left, "Namespace "+ns.Name)
 	}
-	return r.waitFor([]string{"Namespace " + ns.Name}), nil
+	return r.waitFor(left), nil
 }
 
-// eraseOutsideObjects deletes the organization's Flux ServiceAccount beside
-// the installation's Flux source and waits until it is gone, also when it is
-// terminating without the organization's UID label.
-func (r *OrganizationReconciler) eraseOutsideObjects(ctx context.Context, org *orgv1.Organization, orgNamespace string) (*waiting, error) {
+// eraseOutsideObjects deletes the organization's Flux ServiceAccounts beside
+// the installation's Flux source and waits until they are gone, also when one
+// named after a name in namespaces is terminating without the organization's
+// UID label.
+func (r *OrganizationReconciler) eraseOutsideObjects(ctx context.Context, org *orgv1.Organization, namespaces []string) (*waiting, error) {
 	ns := r.Config.Flux.Namespace
 	if ns == "" {
 		return nil, nil
@@ -448,12 +505,17 @@ func (r *OrganizationReconciler) eraseOutsideObjects(ctx context.Context, org *o
 		}
 		logf.FromContext(ctx).Info("organization object deleted", "namespace", sa.Namespace, "kind", "ServiceAccount", "name", sa.Name)
 	}
-	if r.Config.Flux.commitMode() && !slices.ContainsFunc(list.Items, func(sa corev1.ServiceAccount) bool { return sa.Name == orgNamespace }) {
-		terminating, err := r.unlabelled(ctx, &corev1.ServiceAccount{}, org, orgNamespace)
-		if err != nil {
-			return nil, err
+	if r.Config.Flux.commitMode() {
+		for _, name := range namespaces {
+			if slices.ContainsFunc(list.Items, func(sa corev1.ServiceAccount) bool { return sa.Name == name }) {
+				continue
+			}
+			terminating, err := r.unlabelled(ctx, &corev1.ServiceAccount{}, org, name)
+			if err != nil {
+				return nil, err
+			}
+			left = append(left, terminating...)
 		}
-		left = append(left, terminating...)
 	}
 	return r.waitFor(left), nil
 }
