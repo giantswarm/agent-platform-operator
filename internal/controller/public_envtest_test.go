@@ -339,3 +339,23 @@ func equalBindings(got, want map[string]boundTo) bool {
 	}
 	return true
 }
+
+// With no "everyone" subjects, the chart's default, a public namespace binds
+// nobody but the admins: the operator deletes its own agent-platform:everyone
+// binding, as a configuration that bound everyone before left it.
+func TestNoEveryoneEnvtest(t *testing.T) {
+	c := startEnvtest(t, func(cfg *controller.Config) { cfg.Everyone = nil })
+	org := c.organization(t, "no-everyone")
+	c.readyNamespace(t, org)
+	public := c.publicNamespace(t, org).Name
+	bindingGVK := rbacv1.SchemeGroupVersion.WithKind("RoleBinding")
+	c.absent(t, bindingGVK, public, controller.EveryoneBinding)
+
+	c.create(t, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: controller.EveryoneBinding, Namespace: public, Labels: map[string]string{controller.ObjectLabel: controller.ScopeEveryone}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindClusterRole, Name: platformUserCR},
+		Subjects:   []rbacv1.Subject{group(everyoneGroup)},
+	})
+	c.eventuallyAbsent(t, bindingGVK, public, controller.EveryoneBinding)
+	assert.False(t, c.canGetSecretAs(t, "visitor@example.com", []string{everyoneGroup}, public), "everyone keeps %s in %s", platformUserCR, public)
+}

@@ -562,6 +562,23 @@ func (s space) labels(org *orgv1.Organization) map[string]string {
 	return l
 }
 
+// copiesAgents reports whether the namespace of s gets the curated Agents,
+// with the AgentTemplates and RemoteMCPServers they refer to, and the
+// AgentPlatformDefaultModelConfigured condition of them: the organization
+// namespace does, the public namespace does not. Every organization has them
+// in its organization namespace, on its own key.
+func (s space) copiesAgents() bool { return !s.public }
+
+// snapshotPrefix is where the snapshots of the namespace of s go, below
+// prefix, the organization's s3://<bucket>/<uid>, which the erasure deletes:
+// prefix itself, or <prefix>/public. Empty without a prefix.
+func (s space) snapshotPrefix(prefix string) string {
+	if prefix == "" || !s.public {
+		return prefix
+	}
+	return prefix + "/public"
+}
+
 // recorded is the name of org's namespace of s that its status records, ""
 // when none: the agentPlatform entry of status.namespaces, or
 // status.capabilities.agentPlatform.publicNamespace.

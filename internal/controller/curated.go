@@ -109,37 +109,31 @@ func (c *curated) kept(gvk schema.GroupVersionKind, name string) {
 
 // keepCurated keeps the curated copies in ns, org's namespace of s: the
 // Harnesses spec.capabilities.agentPlatform.harnesses names, the WorkerPool,
-// and, in the organization namespace only, the curated Agents and
-// AgentTemplates whose references are all met, with the AgentTemplates and
-// RemoteMCPServers they refer to (references.go). In the organization
-// namespace it sets the organization's AgentPlatformDefaultModelConfigured
-// condition in status. It removes the copies whose source is no longer
-// curated for the organization or whose references are no longer met.
+// and, where s copies Agents (the organization namespace), the curated Agents
+// and AgentTemplates whose references are all met, with the AgentTemplates
+// and RemoteMCPServers they refer to (references.go), and the organization's
+// AgentPlatformDefaultModelConfigured condition in status. It removes the
+// copies whose source is no longer curated for the organization or whose
+// references are no longer met.
 func (r *OrganizationReconciler) keepCurated(ctx context.Context, org *orgv1.Organization, ns string, s space, status *orgState) error {
 	c := r.Config.Curated
+	copiesAgents := s.copiesAgents()
 	models, err := r.modelConfigs(ctx, ns)
 	if err != nil {
 		// Unknown: no copy changes and the pool keeps its replicas.
 		return err
 	}
 	var defaultModel string
-	if !s.public {
-		// The condition is of the curated Agents, which the public namespace
-		// does not hold.
+	if copiesAgents {
+		// The condition is of the curated Agents.
 		var cond metav1.Condition
 		defaultModel, cond = defaultModelConfig(models, ns, org.Generation)
 		meta.SetStatusCondition(&status.Conditions, cond)
 	}
 
-	prefix := r.snapshotPrefix(org)
+	prefix := s.snapshotPrefix(r.snapshotPrefix(org))
 	if prefix == "" {
 		return errors.New("the curated Harnesses are not copied: the operator has no snapshot bucket")
-	}
-	// The public namespace's snapshots are inside the organization's prefix,
-	// which the erasure deletes.
-	location := prefix
-	if s.public {
-		location += "/public"
 	}
 	k := &curated{keep: map[schema.GroupVersionKind]map[string]bool{}, complete: map[schema.GroupVersionKind]bool{}}
 	var errs []error
@@ -148,19 +142,16 @@ func (r *OrganizationReconciler) keepCurated(ctx context.Context, org *orgv1.Org
 	for _, name := range platformSpec(org).Harnesses {
 		k.kept(c.harness(), name)
 		err := r.copyCurated(ctx, ns, c.harness(), name, func(spec map[string]any) error {
-			return rewriteHarness(spec, c.WorkerPool, location+"/"+name)
+			return rewriteHarness(spec, c.WorkerPool, prefix+"/"+name)
 		})
 		harnesses[name] = verdictOf(err, "the copy of the Harness "+name)
 		errs = append(errs, err)
 	}
 	k.complete[c.harness()] = true
 
-	// The public namespace gets no curated Agent, AgentTemplate or
-	// RemoteMCPServer: the organization has them in its organization
-	// namespace, on its own key. An empty set keeps none there, and the
-	// copies of those kinds go.
+	// Without Agent copies the set stays empty: nothing of it is copied.
 	set := newCuratedSet(harnesses)
-	if !s.public {
+	if copiesAgents {
 		for _, kind := range []schema.GroupVersionKind{c.agent(), c.template(), c.server()} {
 			items, err := r.curatedSources(ctx, kind)
 			set.add(kind.Kind, items, err)
@@ -199,7 +190,7 @@ func (r *OrganizationReconciler) keepCurated(ctx context.Context, org *orgv1.Org
 	errs = append(errs, r.copyWorkerPool(ctx, ns, workerReplicas(current, use), k))
 
 	errs = append(errs, r.copyCuratedSet(ctx, set, k))
-	errs = append(errs, r.pruneCurated(ctx, ns, k))
+	errs = append(errs, r.pruneCurated(ctx, ns, copiesAgents, k))
 	return errors.Join(errs...)
 }
 
@@ -463,20 +454,26 @@ func (r *OrganizationReconciler) platformObject(ctx context.Context, gvk schema.
 }
 
 // pruneCurated deletes the curated copies in ns that k does not keep, of the
-// kinds whose sources k read in full. It deletes the copies that refer to
-// others first: the Agents, then the AgentTemplates, then the
-// RemoteMCPServers and Harnesses they refer to. A kind goes only once no copy
+// kinds whose sources k read in full; without copiesAgents it never lists or
+// deletes an Agent, AgentTemplate or RemoteMCPServer, only Harnesses and the
+// WorkerPool. It deletes the copies that refer to others first: the Agents,
+// then the AgentTemplates, then the RemoteMCPServers and Harnesses they refer
+// to. A kind goes only once no copy
 // of an earlier kind is left to go: when one is not read in full, a deletion
 // fails, or a copy is still being deleted, the later kinds wait for the next
 // reconcile. A curated Agent copy then never outlives what it refers to,
 // whose name the organization could take. There is no order between
 // AgentTemplate copies: only an Agent copy runs as a curated agent, and no
 // kept Agent copy refers to a template copy that goes.
-func (r *OrganizationReconciler) pruneCurated(ctx context.Context, ns string, k *curated) error {
+func (r *OrganizationReconciler) pruneCurated(ctx context.Context, ns string, copiesAgents bool, k *curated) error {
 	c := r.Config.Curated
+	kinds := []schema.GroupVersionKind{c.harness(), c.pool()}
+	if copiesAgents {
+		kinds = append([]schema.GroupVersionKind{c.agent(), c.template(), c.server()}, kinds...)
+	}
 	var errs []error
 	pending := false
-	for _, gvk := range []schema.GroupVersionKind{c.agent(), c.template(), c.server(), c.harness(), c.pool()} {
+	for _, gvk := range kinds {
 		if !k.complete[gvk] || (pending && gvk != c.pool()) {
 			// The WorkerPool copy is always kept, so nothing waits for it.
 			pending = true

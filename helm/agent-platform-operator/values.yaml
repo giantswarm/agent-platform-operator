@@ -18,19 +18,20 @@ registry:
 platformNamespace: kagent
 
 networkPolicy:
-  # -- Kind of the network policies copied into every organization namespace:
-  # `kubernetes` (NetworkPolicy) or `cilium` (CiliumNetworkPolicy). Empty
-  # copies none.
+  # -- Kind of the network policies copied into every organization namespace
+  # and public namespace: `kubernetes` (NetworkPolicy) or `cilium`
+  # (CiliumNetworkPolicy). Empty copies none.
   flavor: ""
   # -- Names of the network policies in `platformNamespace` copied into every
-  # organization namespace (the platform's worker policy,
+  # organization namespace and public namespace (the platform's worker policy,
   # `substrate-workers` with Cilium, `substrate-workers-ingress` with
   # Kubernetes network policies).
   names: []  # @schema item: string
 
 agentChart:
   # -- OCI URL of the agent chart. The OCIRepository kept in every
-  # organization namespace is named after its last segment (`agent`); the
+  # organization namespace and public namespace is named after its last
+  # segment (`agent`); the
   # organization's HelmReleases reference it by that name. Every reconcile
   # resets its url, interval and ref to these values. Empty keeps none.
   ociUrl: oci://gsoci.azurecr.io/charts/giantswarm/agent
@@ -54,13 +55,15 @@ agentChart:
 
 # -- The ServiceAccount the organization's HelmReleases run as
 # (`spec.serviceAccountName`, which helm-controller impersonates), kept in
-# every organization namespace and bound there to the ClusterRole
+# every organization namespace and public namespace and bound there to the
+# ClusterRole
 # `agent-platform-tenant-flux`. The same name as agent-manager's
 # `flux.helmReleaseServiceAccount`. Empty keeps none.
 helmReleaseServiceAccount: kagent-flux
 
 # -- ClusterRoles bound to a ServiceAccount of another namespace in every
-# organization namespace, such as Substrate's credential providers' Secret
+# organization namespace and public namespace, such as Substrate's credential
+# providers' Secret
 # readers, which read the Secret an actor's credential names there. Each
 # ClusterRole is bound by a RoleBinding named after it (listed once, not the
 # Helm or Flux binding's name), and the operator gets `bind` on it; a
@@ -126,7 +129,8 @@ curated:
 
 # @schema additionalProperties: {"type": "null"}; patternProperties: {"^([^/]+/[^/]+|pods|services|secrets|configmaps|persistentvolumeclaims|replicationcontrollers|resourcequotas|services[.]nodeports|services[.]loadbalancers|cpu|memory|ephemeral-storage|requests[.](cpu|memory|storage|ephemeral-storage)|limits[.](cpu|memory|ephemeral-storage)|(requests[.])?hugepages-.+)$": {"type": ["string", "number", "null"]}}
 # -- Hard limits of the ResourceQuota `agent-platform-organization-objects`
-# kept in every organization namespace, as `<resource>: <count>`: object
+# kept in every organization namespace and public namespace, as
+# `<resource>: <count>`: object
 # counts, so one organization cannot flood the API server. A key set to
 # `null` drops its limit, also a key the chart does not set; no key keeps
 # no ResourceQuota. A key without `/` must be a standard quota resource
@@ -224,11 +228,12 @@ commitMode:
     # `GitRepository` or `OCIRepository`.
     kind: GitRepository  # @schema enum: [GitRepository, OCIRepository]
     # -- The installation's Flux source. Set: commit mode, every organization
-    # gets, in `erasure.fluxNamespace`, a Kustomization that applies its path
-    # from this source into its namespace, and the Flux ServiceAccount that
-    # Kustomization runs as, both named after the organization namespace,
-    # bound in the organization namespace only to `clusterRole`. Empty: none.
-    # Needs `erasure.fluxNamespace`.
+    # gets, in `erasure.fluxNamespace`, for each of its two namespaces a
+    # Kustomization that applies a path from this source into that namespace
+    # (`path` into the organization namespace, `<path>/public` into the
+    # public namespace), and the Flux ServiceAccount that Kustomization runs
+    # as, both named after that namespace, bound in that namespace only to
+    # `clusterRole`. Empty: none. Needs `erasure.fluxNamespace`.
     name: ""
   # -- The installation's SOPS key Secret in `erasure.fluxNamespace`, which
   # the organizations' Kustomizations decrypt with; empty decrypts nothing.
@@ -236,12 +241,15 @@ commitMode:
   # -- An organization's path in the source: `{name}` is replaced by its
   # name. An installation puts it
   # under its own agent-platform configuration path, outside what the
-  # installation's Kustomization applies.
+  # installation's Kustomization applies. Its subdirectory `public` is the
+  # public namespace's: it must exist, with a `kustomization.yaml`, and the
+  # path's own `kustomization.yaml` must not take it in (without one, Flux
+  # generates one that includes every subdirectory).
   path: ./agent-platform/organizations/{name}
   # -- `spec.interval` of the organizations' Kustomizations.
   interval: 10m
   # -- The ClusterRole an organization's Flux ServiceAccount is bound to in
-  # its organization namespace (rendered by the agent-platform chart).
+  # the namespace it applies into (rendered by the agent-platform chart).
   clusterRole: agent-platform:organization-flux
   installationKustomization:
     # -- The installation's Kustomization that applies the
