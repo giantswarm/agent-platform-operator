@@ -25,7 +25,7 @@
                 },
                 "ociUrl": {
                     "type": "string",
-                    "description": "OCI URL of the agent chart. The OCIRepository kept in every organization namespace is named after its last segment (`agent`); the organization's HelmReleases reference it by that name. Every reconcile resets its url, interval and ref to these values. Empty keeps none."
+                    "description": "OCI URL of the agent chart. The OCIRepository kept in every organization namespace and public namespace is named after its last segment (`agent`); the organization's HelmReleases reference it by that name. Every reconcile resets its url, interval and ref to these values. Empty keeps none."
                 },
                 "semver": {
                     "type": "string",
@@ -74,7 +74,7 @@
             "properties": {
                 "clusterRole": {
                     "type": "string",
-                    "description": "The ClusterRole an organization's Flux ServiceAccount is bound to in its organization namespace (rendered by the agent-platform chart)."
+                    "description": "The ClusterRole an organization's Flux ServiceAccount is bound to in the namespace it applies into (rendered by the agent-platform chart)."
                 },
                 "decryptionSecret": {
                     "type": "string",
@@ -100,7 +100,7 @@
                 },
                 "path": {
                     "type": "string",
-                    "description": "An organization's path in the source: `{name}` is replaced by its name. An installation puts it under its own agent-platform configuration path, outside what the installation's Kustomization applies."
+                    "description": "An organization's path in the source: `{name}` is replaced by its name. An installation puts it under its own agent-platform configuration path, outside what the installation's Kustomization applies. Its subdirectory `public` is the public namespace's: it must exist, with a `kustomization.yaml`, and the path's own `kustomization.yaml` must not take it in (without one, Flux generates one that includes every subdirectory)."
                 },
                 "sourceRef": {
                     "type": "object",
@@ -116,7 +116,7 @@
                         },
                         "name": {
                             "type": "string",
-                            "description": "The installation's Flux source. Set: commit mode, every organization gets, in `erasure.fluxNamespace`, a Kustomization that applies its path from this source into its namespace, and the Flux ServiceAccount that Kustomization runs as, both named after the organization namespace, bound in the organization namespace only to `clusterRole`. Empty: none. Needs `erasure.fluxNamespace`."
+                            "description": "The installation's Flux source. Set: commit mode, every organization gets, in `erasure.fluxNamespace`, for each of its two namespaces a Kustomization that applies a path from this source into that namespace (`path` into the organization namespace, `<path>/public` into the public namespace), and the Flux ServiceAccount that Kustomization runs as, both named after that namespace, bound in that namespace only to `clusterRole`. Empty: none. Needs `erasure.fluxNamespace`."
                         }
                     }
                 }
@@ -255,7 +255,7 @@
         },
         "helmReleaseServiceAccount": {
             "type": "string",
-            "description": "The ServiceAccount the organization's HelmReleases run as (`spec.serviceAccountName`, which helm-controller impersonates), kept in every organization namespace and bound there to the ClusterRole `agent-platform-tenant-flux`. The same name as agent-manager's `flux.helmReleaseServiceAccount`. Empty keeps none."
+            "description": "The ServiceAccount the organization's HelmReleases run as (`spec.serviceAccountName`, which helm-controller impersonates), kept in every organization namespace and public namespace and bound there to the ClusterRole `agent-platform-tenant-flux`. The same name as agent-manager's `flux.helmReleaseServiceAccount`. Empty keeps none."
         },
         "image": {
             "type": "object",
@@ -280,11 +280,11 @@
             "properties": {
                 "flavor": {
                     "type": "string",
-                    "description": "Kind of the network policies copied into every organization namespace: `kubernetes` (NetworkPolicy) or `cilium` (CiliumNetworkPolicy). Empty copies none."
+                    "description": "Kind of the network policies copied into every organization namespace and public namespace: `kubernetes` (NetworkPolicy) or `cilium` (CiliumNetworkPolicy). Empty copies none."
                 },
                 "names": {
                     "type": "array",
-                    "description": "Names of the network policies in `platformNamespace` copied into every organization namespace (the platform's worker policy, `substrate-workers` with Cilium, `substrate-workers-ingress` with Kubernetes network policies).",
+                    "description": "Names of the network policies in `platformNamespace` copied into every organization namespace and public namespace (the platform's worker policy, `substrate-workers` with Cilium, `substrate-workers-ingress` with Kubernetes network policies).",
                     "items": {
                         "type": "string"
                     }
@@ -293,7 +293,7 @@
         },
         "objectQuota": {
             "type": "object",
-            "description": "Hard limits of the ResourceQuota `agent-platform-organization-objects` kept in every organization namespace, as `<resource>: <count>`: object counts, so one organization cannot flood the API server. A key set to `null` drops its limit, also a key the chart does not set; no key keeps no ResourceQuota. A key without `/` must be a standard quota resource (`pods`, `services`, `secrets`, `configmaps`, ...): count other kinds as `count/<resource>.<group>` (`count/serviceaccounts` for the core group), or the API server refuses the ResourceQuota. The chart refuses such a key with \"at '/objectQuota/<key>': got string, want null\".",
+            "description": "Hard limits of the ResourceQuota `agent-platform-organization-objects` kept in every organization namespace and public namespace, as `<resource>: <count>`: object counts, so one organization cannot flood the API server. A key set to `null` drops its limit, also a key the chart does not set; no key keeps no ResourceQuota. A key without `/` must be a standard quota resource (`pods`, `services`, `secrets`, `configmaps`, ...): count other kinds as `count/<resource>.<group>` (`count/serviceaccounts` for the core group), or the API server refuses the ResourceQuota. The chart refuses such a key with \"at '/objectQuota/<key>': got string, want null\".",
             "patternProperties": {
                 "^([^/]+/[^/]+|pods|services|secrets|configmaps|persistentvolumeclaims|replicationcontrollers|resourcequotas|services[.]nodeports|services[.]loadbalancers|cpu|memory|ephemeral-storage|requests[.](cpu|memory|storage|ephemeral-storage)|limits[.](cpu|memory|ephemeral-storage)|(requests[.])?hugepages-.+)$": {
                     "type": [
@@ -401,6 +401,44 @@
         "provider": {
             "type": "string"
         },
+        "publicNamespace": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "everyone": {
+                    "type": "array",
+                    "description": "The installation's \"everyone\": RBAC subjects bound to the ClusterRole `agent-platform:platform-user` in every organization's public namespace `public-agents-<name>`, by the RoleBinding `agent-platform:everyone`, so every person on the installation runs its agents and uses its MCP servers. The shape of the agent-platform chart's `tenants.platform.users` (`system:authenticated`, or the installation's OIDC group of every person), which that chart forwards here. An edit of the binding is reverted, and the operator gets `bind` on the ClusterRole. Empty binds none: the operator deletes its binding, and only the organization's admins reach the public namespace.",
+                    "items": {
+                        "type": "object",
+                        "required": [
+                            "kind",
+                            "name"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                            "apiGroup": {
+                                "type": "string"
+                            },
+                            "kind": {
+                                "type": "string",
+                                "enum": [
+                                    "User",
+                                    "Group",
+                                    "ServiceAccount"
+                                ]
+                            },
+                            "name": {
+                                "type": "string",
+                                "minLength": 1
+                            },
+                            "namespace": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "registry": {
             "type": "object",
             "additionalProperties": false,
@@ -495,7 +533,7 @@
         },
         "serviceAccountBindings": {
             "type": "array",
-            "description": "ClusterRoles bound to a ServiceAccount of another namespace in every organization namespace, such as Substrate's credential providers' Secret readers, which read the Secret an actor's credential names there. Each ClusterRole is bound by a RoleBinding named after it (listed once, not the Helm or Flux binding's name), and the operator gets `bind` on it; a ClusterRole removed from the list loses its bindings. The agent-platform chart's admission policy holds which ServiceAccounts the operator binds there.",
+            "description": "ClusterRoles bound to a ServiceAccount of another namespace in every organization namespace and public namespace, such as Substrate's credential providers' Secret readers, which read the Secret an actor's credential names there. Each ClusterRole is bound by a RoleBinding named after it (listed once, not the Helm or Flux binding's name), and the operator gets `bind` on it; a ClusterRole removed from the list loses its bindings. The agent-platform chart's admission policy holds which ServiceAccounts the operator binds there.",
             "items": {
                 "type": "object",
                 "required": [

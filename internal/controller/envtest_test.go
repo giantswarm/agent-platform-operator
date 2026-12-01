@@ -46,9 +46,13 @@ const (
 	// management cluster serves (`make envtest-crds`).
 	crdsDir          = "testdata/crds"
 	releaseNamespace = "agent-platform"
-	platformNS       = "kagent"
-	workerPolicy     = "substrate-workers-ingress"
-	helmSA           = "kagent-flux"
+	// operatorName is the chart's and the operator's name: the
+	// managedByLabel value of what the operator writes.
+	operatorName   = "agent-platform-operator"
+	managedByLabel = "app.kubernetes.io/managed-by"
+	platformNS     = "kagent"
+	workerPolicy   = "substrate-workers-ingress"
+	helmSA         = "kagent-flux"
 	// agentChart names the agent chart's OCIRepository: the last element of
 	// the chart's URL.
 	agentChart      = "agent"
@@ -153,7 +157,7 @@ func startEnvtest(t *testing.T, options ...func(*controller.Config)) *cluster {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS not set; run via `make test-envtest`")
 	}
-	rendered, err := exec.Command("helm", "template", "agent-platform-operator", chartDir,
+	rendered, err := exec.Command("helm", "template", operatorName, chartDir,
 		"--namespace", releaseNamespace,
 		"--show-only", "templates/rbac.yaml",
 		"--set", "networkPolicy.flavor=kubernetes",
@@ -212,7 +216,7 @@ func startEnvtest(t *testing.T, options ...func(*controller.Config)) *cluster {
 
 	// The ClusterRoles the operator binds grant what the operator does not
 	// hold itself, so only `bind` lets it write the bindings.
-	for _, name := range []string{helmClusterRole, organizationFluxCR, bindingClusterRole, adminClusterRole} {
+	for _, name := range []string{helmClusterRole, organizationFluxCR, bindingClusterRole, adminClusterRole, platformUserCR} {
 		require.NoError(t, admin.Create(ctx, &rbacv1.ClusterRole{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
 			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get", "list", "create"}}},
@@ -252,6 +256,9 @@ func startEnvtest(t *testing.T, options ...func(*controller.Config)) *cluster {
 		ServiceAccountBindings: []controller.ServiceAccountBinding{
 			{ClusterRole: bindingClusterRole, ServiceAccount: types.NamespacedName{Namespace: bindingNS, Name: bindingSA}},
 		},
+		// As the agent-platform chart forwards its tenants.platform.users,
+		// through the chart's flag.
+		Everyone:       chartEveryone(t),
 		SnapshotBucket: snapshotBucket,
 		Curated:        controller.CuratedConfig{WorkerPool: curatedPool, Kagent: kagentGV, Substrate: substrateGV},
 		// The chart's default, so a key the API server refuses in it keeps
@@ -453,26 +460,50 @@ func countObjects(ctx context.Context, c client.Client, ns string, name corev1.R
 // when objectQuota is left as it is.
 func chartObjectQuota(t *testing.T) corev1.ResourceList {
 	t.Helper()
-	rendered, err := exec.Command("helm", "template", "agent-platform-operator", chartDir,
+	quota, err := controller.ParseObjectQuota(chartFlag(t, "object-quota"))
+	require.NoError(t, err, "--object-quota")
+	return quota
+}
+
+// The installation's "everyone" of the envtest: an OIDC group of every
+// person, and a person by name.
+const (
+	everyoneGroup = "oidc:everyone"
+	everyoneUser  = "guest@example.com"
+)
+
+// chartEveryone is the --everyone-subjects the chart passes the operator for
+// publicNamespace.everyone set to everyoneGroup and everyoneUser, in the
+// shape of the agent-platform chart's tenants.platform.users.
+func chartEveryone(t *testing.T) []rbacv1.Subject {
+	t.Helper()
+	subjects, err := controller.ParseSubjects(chartFlag(t, "everyone-subjects", "--set-json",
+		`publicNamespace.everyone=[{"apiGroup":"rbac.authorization.k8s.io","kind":"Group","name":"`+everyoneGroup+`"},{"kind":"User","name":"`+everyoneUser+`"}]`))
+	require.NoError(t, err, "--everyone-subjects")
+	return subjects
+}
+
+// chartFlag is the value of the operator's flag --<name> as the chart's
+// Deployment passes it, rendered with values (helm template arguments).
+func chartFlag(t *testing.T, name string, values ...string) string {
+	t.Helper()
+	//nolint:gosec // G204: the values are this test's own constants
+	rendered, err := exec.Command("helm", append([]string{"template", operatorName, chartDir,
 		"--namespace", releaseNamespace,
 		"--show-only", "templates/deployment.yaml",
-	).Output()
+	}, values...)...).Output()
 	require.NoError(t, err, "helm template: %s", stderrOf(err))
 	deployment := &appsv1.Deployment{}
 	require.NoError(t, utilyaml.Unmarshal(rendered, deployment))
 	for _, container := range deployment.Spec.Template.Spec.Containers {
 		for _, arg := range container.Args {
-			value, ok := strings.CutPrefix(arg, "--object-quota=")
-			if !ok {
-				continue
+			if value, ok := strings.CutPrefix(arg, "--"+name+"="); ok {
+				return value
 			}
-			quota, err := controller.ParseObjectQuota(value)
-			require.NoError(t, err, "--object-quota")
-			return quota
 		}
 	}
-	require.FailNow(t, "the chart's Deployment passes no --object-quota with the default values")
-	return nil
+	require.FailNow(t, "the chart's Deployment passes no --"+name, "values: %v", values)
+	return ""
 }
 
 // organizationCRDs is the directory of the Organization CRD in the

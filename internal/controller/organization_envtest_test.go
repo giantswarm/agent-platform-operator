@@ -300,7 +300,8 @@ func TestOrganizationEnvtest(t *testing.T) {
 			}
 			assert.Equal(ct, ns.Name, agentsNamespace(got))
 		}, timeout, tick)
-		assert.Len(t, c.namespacesOf(t, org), 1, "a terminating namespace was replaced while it still exists")
+		// The organization namespace and the public namespace.
+		assert.Len(t, c.namespacesOf(t, org), 2, "a terminating namespace was replaced while it still exists")
 	})
 
 	t.Run("an Organization without the switch, or with it off, gets nothing", func(t *testing.T) {
@@ -422,7 +423,8 @@ func TestOrganizationEnvtest(t *testing.T) {
 		assert.True(t, apierrors.IsNotFound(err), "the operator wrote into a namespace that is not the organization's: %v", err)
 
 		// The organization never had the namespace: its deletion ends, and
-		// the namespace stays.
+		// the namespace stays. Its public namespace goes.
+		c.finalizeNamespaceWhenDeleted(t, controller.PublicNamespacePrefix+org.Name)
 		require.NoError(t, c.admin.Delete(t.Context(), org))
 		c.gone(t, org)
 		require.NoError(t, c.admin.Get(t.Context(), client.ObjectKeyFromObject(squatted), ns))
@@ -444,8 +446,8 @@ func TestOrganizationEnvtest(t *testing.T) {
 			err := c.admin.Get(t.Context(), client.ObjectKey{Name: controller.NamespacePrefix + name}, &corev1.Namespace{})
 			assert.True(t, apierrors.IsNotFound(err), "%s: %v", name, err)
 		}
-		// The longest name that fits.
-		c.readyNamespace(t, c.organization(t, strings.Repeat("a", 56)))
+		// The longest name that fits public-agents-<name> too.
+		c.readyNamespace(t, c.organization(t, strings.Repeat("a", 49)))
 	})
 
 	curatedCases(t, c)
@@ -453,6 +455,7 @@ func TestOrganizationEnvtest(t *testing.T) {
 	fluxCases(t, c)
 	serviceAccountBindingCases(t, c)
 	adminsCases(t, c)
+	publicCases(t, c)
 	erasureCases(t, c)
 }
 

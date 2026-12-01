@@ -1,7 +1,7 @@
 // agent-platform-operator reconciles each Organization
 // (security.giantswarm.io) with the Agent Platform enabled into its
-// organization namespace. It serves no API of its own: only metrics and
-// health probes.
+// organization namespace and its public namespace. It serves no API of its
+// own: only metrics and health probes.
 package main
 
 import (
@@ -65,6 +65,7 @@ func run() error {
 		leaderElectionNamespace   string
 		installationKustomization string
 		serviceAccountBindings    string
+		everyoneSubjects          string
 	)
 	flag.StringVar(&cfg.PlatformNamespace, "platform-namespace", "kagent", "The platform namespace the network policies are copied from")
 	flag.StringVar(&networkPolicyFlavor, "network-policy-flavor", "", "Kind of the network policies copied into an organization namespace: kubernetes (NetworkPolicy) or cilium (CiliumNetworkPolicy); empty copies none")
@@ -79,6 +80,7 @@ func run() error {
 	flag.StringVar(&cfg.HelmServiceAccount, "helmrelease-service-account", "kagent-flux", "The ServiceAccount the organization's HelmReleases run as, kept in every organization namespace; empty keeps none")
 	flag.StringVar(&cfg.HelmClusterRole, "helm-cluster-role", "agent-platform-tenant-flux", "ClusterRole bound to --helmrelease-service-account in every organization namespace")
 	flag.StringVar(&serviceAccountBindings, "service-account-bindings", "", `JSON list of {"clusterRole": ..., "serviceAccount": {"namespace": ..., "name": ...}}: each ClusterRole is bound to that ServiceAccount of another namespace in every organization namespace, by a RoleBinding named after the ClusterRole, so it holds the ClusterRole there and nowhere it is not bound (Substrate's credential providers); a ClusterRole removed from the list loses its bindings; empty binds none`)
+	flag.StringVar(&everyoneSubjects, "everyone-subjects", "", `JSON list of RBAC subjects {"apiGroup": ..., "kind": ..., "name": ..., "namespace": ...}, the installation's "everyone": bound to `+controller.PlatformUserClusterRole+` in every organization's public namespace by the RoleBinding `+controller.EveryoneBinding+`, so every person runs its agents and uses its MCP servers; empty binds none, and the operator deletes its binding`)
 	flag.StringVar(&cfg.SnapshotBucket, "snapshot-bucket", "", "Bucket of the organizations' worker snapshots: status.capabilities.agentPlatform.snapshotPrefix is s3://<bucket>/<uid>; empty leaves it empty")
 	flag.StringVar(&snapshotEndpoint, "snapshot-endpoint", "", "S3 endpoint URL for snapshot cleanup; empty uses the AWS endpoint")
 	flag.BoolVar(&snapshotUsePathStyle, "snapshot-use-path-style", false, "Address snapshot buckets in the URL path")
@@ -128,6 +130,9 @@ func run() error {
 		if b.ClusterRole == cfg.HelmServiceAccount || b.ClusterRole == controller.FluxRoleBinding {
 			return fmt.Errorf("--service-account-bindings: the RoleBinding of ClusterRole %q would take the name of the operator's Helm or Flux binding", b.ClusterRole)
 		}
+	}
+	if cfg.Everyone, err = controller.ParseSubjects(everyoneSubjects); err != nil {
+		return fmt.Errorf("--everyone-subjects: %w", err)
 	}
 	if cfg.ObjectQuota, err = controller.ParseObjectQuota(objectQuota); err != nil {
 		return fmt.Errorf("--object-quota: %w", err)

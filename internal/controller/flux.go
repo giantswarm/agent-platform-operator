@@ -93,9 +93,14 @@ func (f FluxConfig) watched() bool {
 	return !f.Kustomization.Empty() && (f.commitMode() || f.orphans())
 }
 
-// path is the organization's path in the source.
-func (f FluxConfig) path(org *orgv1.Organization) string {
-	return strings.ReplaceAll(f.Path, "{name}", org.Name)
+// path is the path in the source of org's namespace of s: the organization's
+// path, and its subdirectory public for the public namespace.
+func (f FluxConfig) path(org *orgv1.Organization, s space) string {
+	p := strings.ReplaceAll(f.Path, "{name}", org.Name)
+	if s.public {
+		p = strings.TrimSuffix(p, "/") + "/public"
+	}
+	return p
 }
 
 // fluxObjectLabels are the labels of the organization's objects in the Flux
@@ -108,12 +113,12 @@ func fluxObjectLabels(org *orgv1.Organization) map[string]string {
 	return l
 }
 
-// keepFlux keeps the organization's Flux ServiceAccount in the Flux
-// namespace, its RoleBinding in the organization namespace ns, and its
-// Kustomization, which applies the organization's path into ns as that
-// ServiceAccount. Both objects in the Flux namespace are named ns: unique,
-// and agents-* like every organization Kustomization.
-func (r *OrganizationReconciler) keepFlux(ctx context.Context, org *orgv1.Organization, ns string) error {
+// keepFlux keeps, for ns, org's namespace of s, a Flux ServiceAccount in the
+// Flux namespace, its RoleBinding in ns, and a Kustomization, which applies
+// the path of s into ns as that ServiceAccount. Both objects in the Flux
+// namespace are named ns: unique, and agents-* or public-agents-* like every
+// organization Kustomization. Each Flux identity writes one namespace.
+func (r *OrganizationReconciler) keepFlux(ctx context.Context, org *orgv1.Organization, ns string, s space) error {
 	f := r.Config.Flux
 	if err := r.ensureFluxServiceAccount(ctx, org, ns); err != nil {
 		return err
@@ -126,7 +131,7 @@ func (r *OrganizationReconciler) keepFlux(ctx context.Context, org *orgv1.Organi
 	if err != nil {
 		return err
 	}
-	return r.ensureKustomization(ctx, org, ns)
+	return r.ensureKustomization(ctx, org, ns, s)
 }
 
 // ensureFluxServiceAccount creates the organization's Flux ServiceAccount. It
@@ -173,9 +178,9 @@ func (r *OrganizationReconciler) ensureFluxServiceAccount(ctx context.Context, o
 // cache, and a miss is confirmed from the API server: without the
 // AgentPlatformOrphaned condition the cache holds only labelled Kustomizations,
 // so one of that name without the labels would read as missing.
-func (r *OrganizationReconciler) ensureKustomization(ctx context.Context, org *orgv1.Organization, name string) error {
+func (r *OrganizationReconciler) ensureKustomization(ctx context.Context, org *orgv1.Organization, name string, s space) error {
 	f := r.Config.Flux
-	want := r.kustomization(org, name)
+	want := r.kustomization(org, name, s)
 	existing := object(f.Kustomization)
 	err := r.cacheReader().Get(ctx, client.ObjectKeyFromObject(want), existing)
 	if apierrors.IsNotFound(err) {
@@ -208,17 +213,17 @@ func (r *OrganizationReconciler) ensureKustomization(ctx context.Context, org *o
 	return nil
 }
 
-// kustomization is the organization's Kustomization: it applies the
-// organization's path into its namespace ns, as its Flux ServiceAccount
-// (Flux impersonates spec.serviceAccountName), so a merged file can write
-// only what that ServiceAccount's one RoleBinding allows. It prunes, and on
-// deletion waits until what it applied is gone; it is never suspended, since
-// a suspended Kustomization skips its garbage collection on delete.
-func (r *OrganizationReconciler) kustomization(org *orgv1.Organization, ns string) *unstructured.Unstructured {
+// kustomization is the Kustomization of ns, org's namespace of s: it applies
+// the path of s into ns, as the Flux ServiceAccount of ns (Flux impersonates
+// spec.serviceAccountName), so a merged file can write only what that
+// ServiceAccount's one RoleBinding allows. It prunes, and on deletion waits
+// until what it applied is gone; it is never suspended, since a suspended
+// Kustomization skips its garbage collection on delete.
+func (r *OrganizationReconciler) kustomization(org *orgv1.Organization, ns string, s space) *unstructured.Unstructured {
 	f := r.Config.Flux
 	spec := map[string]any{
 		"interval":           f.Interval,
-		"path":               f.path(org),
+		"path":               f.path(org, s),
 		"prune":              true,
 		"deletionPolicy":     "WaitForTermination",
 		"suspend":            false,

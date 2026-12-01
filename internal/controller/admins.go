@@ -31,7 +31,7 @@ const (
 // writer holds is left as it is.
 func (r *OrganizationReconciler) keepAdmins(ctx context.Context, org *orgv1.Organization, ns string) error {
 	if len(org.Spec.Admins) == 0 {
-		return r.deleteAdminsBinding(ctx, ns)
+		return r.deleteBinding(ctx, ns, AdminsBinding, ScopeAdmins)
 	}
 	subjects := make([]rbacv1.Subject, 0, len(org.Spec.Admins))
 	for _, a := range org.Spec.Admins {
@@ -46,17 +46,18 @@ func (r *OrganizationReconciler) keepAdmins(ctx context.Context, org *orgv1.Orga
 	})
 }
 
-// deleteAdminsBinding empties and deletes the reconciler's admins binding in
-// ns, if any.
-func (r *OrganizationReconciler) deleteAdminsBinding(ctx context.Context, ns string) error {
+// deleteBinding empties and deletes the reconciler's RoleBinding name of
+// scope in ns, if any: the admins binding of an organization without admins,
+// or the "everyone" binding with no "everyone" subjects configured.
+func (r *OrganizationReconciler) deleteBinding(ctx context.Context, ns, name, scope string) error {
 	rb := &rbacv1.RoleBinding{}
-	err := r.Client.Get(ctx, client.ObjectKey{Namespace: ns, Name: AdminsBinding}, rb)
+	err := r.Client.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, rb)
 	switch {
 	case apierrors.IsNotFound(err):
 		return nil
 	case err != nil:
-		return fmt.Errorf("get RoleBinding %s/%s: %w", ns, AdminsBinding, err)
-	case rb.Labels[ObjectLabel] != ScopeAdmins:
+		return fmt.Errorf("get RoleBinding %s/%s: %w", ns, name, err)
+	case rb.Labels[ObjectLabel] != scope:
 		return nil
 	}
 	// The subjects go first: a finalizer can hold the binding after its
@@ -65,9 +66,9 @@ func (r *OrganizationReconciler) deleteAdminsBinding(ctx context.Context, ns str
 	if len(rb.Subjects) > 0 {
 		rb.Subjects = nil
 		if err := r.Client.Update(ctx, rb, client.FieldOwner(fieldManager)); err != nil {
-			return fmt.Errorf("empty RoleBinding %s/%s: %w", ns, AdminsBinding, err)
+			return fmt.Errorf("empty RoleBinding %s/%s: %w", ns, name, err)
 		}
-		logf.FromContext(ctx).Info("organization object updated", "namespace", ns, "kind", "RoleBinding", "name", AdminsBinding)
+		logf.FromContext(ctx).Info("organization object updated", "namespace", ns, "kind", "RoleBinding", "name", name)
 	}
 	if rb.DeletionTimestamp != nil {
 		return nil
@@ -75,8 +76,8 @@ func (r *OrganizationReconciler) deleteAdminsBinding(ctx context.Context, ns str
 	// The UID: a binding of that name that another writer created since the
 	// read is not deleted.
 	if err := r.Client.Delete(ctx, rb, client.Preconditions{UID: &rb.UID}); client.IgnoreNotFound(err) != nil {
-		return fmt.Errorf("delete RoleBinding %s/%s: %w", ns, AdminsBinding, err)
+		return fmt.Errorf("delete RoleBinding %s/%s: %w", ns, name, err)
 	}
-	logf.FromContext(ctx).Info("organization object deleted", "namespace", ns, "kind", "RoleBinding", "name", AdminsBinding)
+	logf.FromContext(ctx).Info("organization object deleted", "namespace", ns, "kind", "RoleBinding", "name", name)
 	return nil
 }

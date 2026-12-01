@@ -41,6 +41,9 @@ spec:
             {{- with .Values.serviceAccountBindings }}
             - {{ printf "--service-account-bindings=%s" (include "serviceAccountBindings" $) | quote }}
             {{- end }}
+            {{- with .Values.publicNamespace.everyone }}
+            - {{ printf "--everyone-subjects=%s" (toJson .) | quote }}
+            {{- end }}
             {{- with .Values.snapshots.bucket }}
             - --snapshot-bucket={{ . }}
             {{- end }}
