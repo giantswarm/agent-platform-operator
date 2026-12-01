@@ -703,7 +703,7 @@ func (r *OrganizationReconciler) reconcileSpace(ctx context.Context, org *orgv1.
 		errs = append(errs, r.keepFlux(ctx, org, ns.Name, s))
 	}
 	if r.Config.Curated.Enabled() {
-		errs = append(errs, r.keepCurated(ctx, org, ns.Name, s, status))
+		errs = append(errs, r.keepCurated(ctx, &organizationTarget{org: org, status: status, ns: ns.Name, space: s, orgPrefix: r.snapshotPrefix(org)}))
 	}
 	// Last: until the quota controller records its usage, the quota refuses
 	// every object it counts.
