@@ -199,6 +199,10 @@ type Config struct {
 	Erasure ErasureConfig
 	// Flux is commit mode; the zero value keeps nothing in git's name.
 	Flux FluxConfig
+	// PublicNamespace is the platform public namespace, which
+	// PublicNamespaceReconciler keeps; the zero value keeps none. It needs
+	// Curated and SnapshotBucket.
+	PublicNamespace PublicNamespaceConfig
 }
 
 // CacheOptions limit what the manager caches: the organization namespaces,
@@ -703,7 +707,7 @@ func (r *OrganizationReconciler) reconcileSpace(ctx context.Context, org *orgv1.
 		errs = append(errs, r.keepFlux(ctx, org, ns.Name, s))
 	}
 	if r.Config.Curated.Enabled() {
-		errs = append(errs, r.keepCurated(ctx, org, ns.Name, s, status))
+		errs = append(errs, r.keepCurated(ctx, &organizationTarget{org: org, status: status, ns: ns.Name, space: s, orgPrefix: r.snapshotPrefix(org)}))
 	}
 	// Last: until the quota controller records its usage, the quota refuses
 	// every object it counts.

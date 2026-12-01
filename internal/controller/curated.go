@@ -22,9 +22,10 @@ import (
 	"github.com/giantswarm/agent-platform-operator/api/v1alpha1"
 )
 
-// This file keeps the curated copies: objects in an organization namespace
-// that the operator keeps equal to a curated source of the platform namespace,
-// apart from the rewrites for each organization that keepCurated applies.
+// This file keeps the curated copies: objects in a target namespace
+// (target.go) that the operator keeps equal to a curated source of the
+// platform namespace, apart from the rewrites for each target that
+// keepCurated applies.
 
 const (
 	// ScopeCurated marks, as the value of ObjectLabel, a read-only copy of a
@@ -107,17 +108,17 @@ func (c *curated) kept(gvk schema.GroupVersionKind, name string) {
 	c.keep[gvk][name] = true
 }
 
-// keepCurated keeps the curated copies in ns, org's namespace of s: the
-// Harnesses spec.capabilities.agentPlatform.harnesses names, the WorkerPool,
-// and, where s copies Agents (the organization namespace), the curated Agents
-// and AgentTemplates whose references are all met, with the AgentTemplates
-// and RemoteMCPServers they refer to (references.go), and the organization's
-// AgentPlatformDefaultModelConfigured condition in status. It removes the
-// copies whose source is no longer curated for the organization or whose
-// references are no longer met.
-func (r *OrganizationReconciler) keepCurated(ctx context.Context, org *orgv1.Organization, ns string, s space, status *orgState) error {
+// keepCurated keeps the curated copies in t's namespace: the Harnesses t
+// names, the WorkerPool, and, when t copies them, the curated Agents and
+// AgentTemplates whose references are all met, with the AgentTemplates and
+// RemoteMCPServers they refer to (references.go). With those copies it gives
+// t the AgentPlatformDefaultModelConfigured condition. It removes the copies
+// whose source is no longer curated for t or whose references are no longer
+// met.
+func (r *OrganizationReconciler) keepCurated(ctx context.Context, t target) error {
 	c := r.Config.Curated
-	copiesAgents := s.copiesAgents()
+	ns := t.namespace()
+	copiesAgents := t.copiesAgents()
 	models, err := r.modelConfigs(ctx, ns)
 	if err != nil {
 		// Unknown: no copy changes and the pool keeps its replicas.
@@ -127,11 +128,11 @@ func (r *OrganizationReconciler) keepCurated(ctx context.Context, org *orgv1.Org
 	if copiesAgents {
 		// The condition is of the curated Agents.
 		var cond metav1.Condition
-		defaultModel, cond = defaultModelConfig(models, ns, org.Generation)
-		meta.SetStatusCondition(&status.Conditions, cond)
+		defaultModel, cond = defaultModelConfig(models, ns)
+		t.setCondition(cond)
 	}
 
-	prefix := s.snapshotPrefix(r.snapshotPrefix(org))
+	prefix := t.snapshotPrefix()
 	if prefix == "" {
 		return errors.New("the curated Harnesses are not copied: the operator has no snapshot bucket")
 	}
@@ -139,7 +140,7 @@ func (r *OrganizationReconciler) keepCurated(ctx context.Context, org *orgv1.Org
 	var errs []error
 
 	harnesses := map[string]verdict{}
-	for _, name := range platformSpec(org).Harnesses {
+	for _, name := range t.harnesses() {
 		k.kept(c.harness(), name)
 		err := r.copyCurated(ctx, ns, c.harness(), name, func(spec map[string]any) error {
 			return rewriteHarness(spec, c.WorkerPool, prefix+"/"+name)
@@ -176,18 +177,15 @@ func (r *OrganizationReconciler) keepCurated(ctx context.Context, org *orgv1.Org
 		})
 	}
 
-	// The rule reads the AgentPlatformOrphaned condition this reconcile set.
-	current := org.DeepCopy()
-	status.applyTo(current)
 	use := usage{models: len(models) > 0}
-	if use.models && !orphaned(current) {
+	if use.models && !t.workersOff() {
 		// A curated Agent counts before its copy exists: this reconcile
 		// writes it.
 		var err error
 		use.inUse, err = r.inUse(ctx, ns, set.copiesAgent(ctx))
 		errs = append(errs, err)
 	}
-	errs = append(errs, r.copyWorkerPool(ctx, ns, workerReplicas(current, use), k))
+	errs = append(errs, r.copyWorkerPool(ctx, ns, t.workers(use), k))
 
 	errs = append(errs, r.copyCuratedSet(ctx, set, k))
 	errs = append(errs, r.pruneCurated(ctx, ns, copiesAgents, k))
@@ -200,8 +198,8 @@ func (r *OrganizationReconciler) keepCurated(ctx context.Context, org *orgv1.Org
 type usage struct {
 	// models: the namespace holds a ModelConfig.
 	models bool
-	// inUse: the namespace holds an Agent (a curated copy counts) or the
-	// organization has a session, or the operator could not tell.
+	// inUse: the namespace holds an Agent (a curated copy counts) or kagent
+	// holds a session of it, or the operator could not tell.
 	inUse bool
 }
 
@@ -222,7 +220,17 @@ func workerReplicas(org *orgv1.Organization, use usage) int64 {
 		}
 		return replicas
 	}
-	if !use.models || !use.inUse || orphaned(org) {
+	if orphaned(org) {
+		return 0
+	}
+	return byRule(replicas, use)
+}
+
+// byRule is the worker replica rule for a target whose count is replicas:
+// the count while its namespace holds a ModelConfig and an Agent or a
+// session, else 0.
+func byRule(replicas int64, use usage) int64 {
+	if !use.models || !use.inUse {
 		return 0
 	}
 	return replicas
@@ -284,8 +292,9 @@ func (r *OrganizationReconciler) modelConfigs(ctx context.Context, ns string) ([
 
 // defaultModelConfig is the name of the one ModelConfig marked as the
 // default ("" when none or several are) and the
-// AgentPlatformDefaultModelConfigured condition that says which.
-func defaultModelConfig(models []metav1.PartialObjectMetadata, ns string, generation int64) (string, metav1.Condition) {
+// AgentPlatformDefaultModelConfigured condition that says which; the
+// target's state sink sets its generation.
+func defaultModelConfig(models []metav1.PartialObjectMetadata, ns string) (string, metav1.Condition) {
 	var marked []string
 	for _, mc := range models {
 		if mc.Annotations[v1alpha1.DefaultModelConfigAnnotation] == "true" {
@@ -293,7 +302,7 @@ func defaultModelConfig(models []metav1.PartialObjectMetadata, ns string, genera
 		}
 	}
 	slices.Sort(marked)
-	cond := metav1.Condition{Type: orgv1.AgentPlatformDefaultModelConfigured, Status: metav1.ConditionFalse, ObservedGeneration: generation}
+	cond := metav1.Condition{Type: orgv1.AgentPlatformDefaultModelConfigured, Status: metav1.ConditionFalse}
 	switch len(marked) {
 	case 0:
 		cond.Reason = reasonNoDefaultModelConfig

@@ -170,6 +170,8 @@ func startEnvtest(t *testing.T, options ...func(*controller.Config)) *cluster {
 		"--set", "erasure.kagent.target=grpc://kagent-controller.kagent.svc:8083",
 		"--set", "erasure.substrate.target=grpcs://ate-api.substrate.svc",
 		"--set", "erasure.substrate.audience=ate-api",
+		// The Role for the Events regarding the platform public namespace.
+		"--set", "platformPublicNamespace.name="+publicNS,
 		"--set-json", `serviceAccountBindings=[{"clusterRole":"`+bindingClusterRole+`","serviceAccount":{"namespace":"`+bindingNS+`","name":"`+bindingSA+`"}}]`,
 	).Output()
 	require.NoError(t, err, "helm template: %s", stderrOf(err))
@@ -296,6 +298,13 @@ func startEnvtest(t *testing.T, options ...func(*controller.Config)) *cluster {
 	require.NoError(t, err)
 	r := &controller.OrganizationReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Cache: mgr.GetCache(), Config: c.config}
 	require.NoError(t, r.SetupWithManager(mgr))
+	if c.config.PublicNamespace.Enabled() {
+		p := &controller.PublicNamespaceReconciler{
+			Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Config: c.config,
+			Recorder: mgr.GetEventRecorder("agent-platform-operator"), SyncPeriod: time.Hour,
+		}
+		require.NoError(t, p.SetupWithManager(mgr))
+	}
 	mgrCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- mgr.Start(mgrCtx) }()

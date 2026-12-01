@@ -17,6 +17,13 @@ in the installation's Flux namespace to those labelled
 agent-platform.giantswarm.io/organization-uid)
 is rendered by the agent-platform chart, not here.
 
+With platformPublicNamespace.name the same rules write, in that namespace
+(public-agents), the copies of the Harnesses, of the WorkerPool with its
+ServiceAccount and of the network policies, and the agent chart's
+OCIRepository; the operator records Events regarding that Namespace, in the
+namespace default only (its own Role there). The agent-platform chart's
+admission policies hold which of these writes they admit there.
+
 In commit mode (commitMode.sourceRef.name) the operator also creates, updates
 and deletes the organizations' Kustomizations and Flux ServiceAccounts in the
 Flux namespace. With commitMode.installationKustomization it reads and
@@ -161,7 +168,7 @@ rules:
   {{- end }}
   {{- with $netpol.resource }}
   # The network policies: read in platformNamespace, written in the
-  # organization namespaces.
+  # organization namespaces and the platform public namespace.
   - apiGroups: [{{ $netpol.group | quote }}]
     resources: [{{ . | quote }}]
     verbs: ["get", "list", "watch", "create", "update"]
@@ -218,3 +225,36 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "name" . }}
     namespace: {{ .Release.Namespace }}
+{{- if .Values.platformPublicNamespace.name }}
+---
+# The Events regarding the platform public namespace, which report its state.
+# A cluster-scoped object's Events are in the namespace default, so the
+# operator writes Events there and in no other namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "name" . }}-public-namespace-events
+  namespace: default
+  labels:
+    {{- include "labels.common" . | nindent 4 }}
+rules:
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "name" . }}-public-namespace-events
+  namespace: default
+  labels:
+    {{- include "labels.common" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "name" . }}-public-namespace-events
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "name" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

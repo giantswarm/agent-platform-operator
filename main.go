@@ -33,8 +33,12 @@ import (
 	"github.com/giantswarm/agent-platform-operator/internal/substrate"
 )
 
-// leaderElectionID names the Lease the replicas elect the leader with.
-const leaderElectionID = "agent-platform-operator"
+const (
+	// leaderElectionID names the Lease the replicas elect the leader with.
+	leaderElectionID = "agent-platform-operator"
+	// eventReporter is the reporting controller of the operator's Events.
+	eventReporter = "agent-platform-operator"
+)
 
 func main() {
 	if err := run(); err != nil {
@@ -66,6 +70,7 @@ func run() error {
 		installationKustomization string
 		serviceAccountBindings    string
 		everyoneSubjects          string
+		publicNamespaceHarnesses  string
 	)
 	flag.StringVar(&cfg.PlatformNamespace, "platform-namespace", "kagent", "The platform namespace the network policies are copied from")
 	flag.StringVar(&networkPolicyFlavor, "network-policy-flavor", "", "Kind of the network policies copied into an organization namespace: kubernetes (NetworkPolicy) or cilium (CiliumNetworkPolicy); empty copies none")
@@ -107,7 +112,10 @@ func run() error {
 	flag.StringVar(&installationKustomization, "installation-kustomization", "", "<namespace>/<name> of the installation's Kustomization that applies the Organizations (a bare name is in --flux-namespace). Set: an organization that a Flux Kustomization applied, this one or any other as its ownership labels name it, is AgentPlatformOrphaned while it is missing from that Kustomization's inventory, and the operator is not ready while this Kustomization cannot be read. Empty: no AgentPlatformOrphaned condition")
 	flag.DurationVar(&cfg.Erasure.SnapshotDelay, "snapshot-erase-delay", 5*time.Minute, "How long after the first deletion of a deleted organization's snapshot prefix it is deleted again: at least Substrate's --actor-workflow-deadline (5m by default), so an upload that started before the last actor went has ended")
 	flag.DurationVar(&cfg.Erasure.Poll, "erasure-poll-interval", 10*time.Second, "How often a cleanup step that waits for something to be gone looks again")
-	flag.DurationVar(&syncPeriod, "sync-period", 10*time.Minute, "How often every organization is reconciled without a change")
+	flag.StringVar(&cfg.PublicNamespace.Name, "platform-public-namespace", "", "The platform public namespace (public-agents), where the Agent Platform's shared agents run: the operator keeps in it copies of the Harnesses --platform-public-namespace-harnesses names, of the WorkerPool --curated-worker-pool with its ServiceAccount and of the --network-policies, and the agent chart's OCIRepository; no Agent copy, no binding. It does not create the namespace, and reports its state as Events regarding it and the metric agent_platform_operator_public_namespace_ready. Empty keeps none. Needs --curated-copies")
+	flag.StringVar(&publicNamespaceHarnesses, "platform-public-namespace-harnesses", "", "Comma-separated names of the Harnesses in --platform-namespace copied into --platform-public-namespace, pointed at its WorkerPool copy and at the snapshot prefix s3://<--snapshot-bucket>/<--platform-public-namespace>: every Harness there")
+	flag.Int64Var(&cfg.PublicNamespace.Workers, "platform-public-namespace-workers", 4, "Replicas of the WorkerPool copy in --platform-public-namespace while it holds a ModelConfig and an Agent or a session; 0 otherwise")
+	flag.DurationVar(&syncPeriod, "sync-period", 10*time.Minute, "How often every organization, and the platform public namespace, is reconciled without a change")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to; 0 disables it")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address the health probes bind to")
 	flag.BoolVar(&leaderElect, "leader-elect", true, "Elect a leader among the replicas, so one reconciles")
@@ -184,6 +192,15 @@ func run() error {
 			return fmt.Errorf("--workerpool-api-version: %w", err)
 		}
 	}
+	cfg.PublicNamespace.Harnesses = splitList(publicNamespaceHarnesses)
+	if cfg.PublicNamespace.Enabled() {
+		if !curatedCopies {
+			return errors.New("--platform-public-namespace needs --curated-copies: the namespace holds copies of the curated WorkerPool")
+		}
+		if err := cfg.PublicNamespace.Validate(cfg.PlatformNamespace); err != nil {
+			return fmt.Errorf("--platform-public-namespace: %w", err)
+		}
+	}
 
 	if kagentSessions.Target != "" {
 		conn, err := grpcwire.Dial(kagentSessions)
@@ -256,6 +273,15 @@ func run() error {
 	r := &controller.OrganizationReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Cache: mgr.GetCache(), Config: cfg}
 	if err := r.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("controller: %w", err)
+	}
+	if cfg.PublicNamespace.Enabled() {
+		p := &controller.PublicNamespaceReconciler{
+			Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Config: cfg,
+			Recorder: mgr.GetEventRecorder(eventReporter), SyncPeriod: syncPeriod,
+		}
+		if err := p.SetupWithManager(mgr); err != nil {
+			return fmt.Errorf("public namespace controller: %w", err)
+		}
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		return err
