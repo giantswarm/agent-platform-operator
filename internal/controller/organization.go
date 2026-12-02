@@ -12,8 +12,8 @@
 // each back when another writer changed them, and leaves the other labels as
 // they are; a namespace whose labels the API server refuses to bring back
 // makes the organization AgentPlatformReady=False with reason
-// NamespaceLabelsRefused, and the reconciler keeps nothing more in it until a
-// person restores the label. The reconciler reads each from the API server,
+// NamespaceLabelsRefused, and the reconciler keeps nothing more in it until
+// the labels are back. The reconciler reads each from the API server,
 // never from the cache, and writes only a namespace that carries the
 // organization's UID: a namespace of that name that another writer created,
 // or one left by an earlier Organization of the same name, makes the organization
@@ -828,8 +828,11 @@ func (r *OrganizationReconciler) namespace(ctx context.Context, org *orgv1.Organ
 // other field stay. A write the API server refuses (the agent-platform chart's
 // policy refuses the operator's write to a namespace that does not carry both
 // organization labels) is a cause of AgentPlatformReady=False, not a failure
-// to retry: a retry does not change it, a person who restores the label does,
-// and that change reconciles the organization again.
+// to retry: a retry does not change it. The same chart admits that label edit
+// to the operator only (agent-platform-organization-labels), so a
+// cluster-admin restores the label while that policy's binding is lifted, and
+// the change reconciles the organization again; or a chart that admits the
+// operator's write is installed, and the sync period reconciles it.
 func (r *OrganizationReconciler) keepNamespaceLabels(ctx context.Context, org *orgv1.Organization, s space, ns *corev1.Namespace) error {
 	want := s.labels(org)
 	labels := maps.Clone(ns.Labels)
@@ -854,7 +857,7 @@ func (r *OrganizationReconciler) keepNamespaceLabels(ctx context.Context, org *o
 			if s.public {
 				wanted = v1alpha1.OrganizationLabel + "=" + org.Name + " and " + v1alpha1.SpaceLabel + "=" + v1alpha1.SpacePublic
 			}
-			return &notReadyError{reason: reasonNamespaceLabelsRefused, message: fmt.Sprintf("the %s %s does not carry the organization's labels (%s), and the API server refused to bring them back: %v", s, ns.Name, wanted, err)}
+			return &notReadyError{reason: reasonNamespaceLabelsRefused, message: fmt.Sprintf("the %s %s does not carry the organization's labels (%s), and the API server refused to bring them back: %v; a cluster-admin restores them while the agent-platform chart's agent-platform-organization-labels binding is lifted (that policy admits the edit to the operator only)", s, ns.Name, wanted, err)}
 		}
 		return fmt.Errorf("bring the labels of the %s %s back: %w", s, ns.Name, err)
 	}
