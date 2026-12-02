@@ -8,10 +8,15 @@
 // public-agents-<name>: an Organization is cluster-scoped, so its name is
 // unique in the cluster. Both are labelled with the organization's name and
 // UID, and the public one with agent-platform.giantswarm.io/space: public
-// too. The reconciler reads each from the API server, never from the cache,
-// and writes only a namespace that carries the organization's UID: a
-// namespace of that name that another writer created, or one left by an
-// earlier Organization of the same name, makes the organization
+// too. The reconciler brings the organization label and the space label of
+// each back when another writer changed them, and leaves the other labels as
+// they are; a namespace whose labels the API server refuses to bring back
+// makes the organization AgentPlatformReady=False with reason
+// NamespaceLabelsRefused, and the reconciler keeps nothing more in it until
+// the labels are back. The reconciler reads each from the API server,
+// never from the cache, and writes only a namespace that carries the
+// organization's UID: a namespace of that name that another writer created,
+// or one left by an earlier Organization of the same name, makes the organization
 // AgentPlatformReady=False with reason NameTaken. A name that does not fit in
 // a namespace name (a DNS label of at most 63 characters: 56 characters of an
 // organization name for agents-<name>, 49 for public-agents-<name>) makes it
@@ -161,6 +166,9 @@ const (
 	reasonNameTaken            = "NameTaken"
 	reasonNamespaceNameInvalid = "NamespaceNameInvalid"
 	reasonAgentPlatformOff     = "AgentPlatformDisabled"
+	// reasonNamespaceLabelsRefused: the API server refused the write that
+	// brings a namespace's organization and space labels back.
+	reasonNamespaceLabelsRefused = "NamespaceLabelsRefused"
 )
 
 // Config is what the reconciler keeps and where it copies it from.
@@ -687,6 +695,13 @@ func (r *OrganizationReconciler) reconcileSpace(ctx context.Context, org *orgv1.
 	if ns.DeletionTimestamp != nil || ns.Status.Phase == corev1.NamespaceTerminating {
 		return &notReadyError{reason: reasonNamespaceTerminating, message: fmt.Sprintf("the %s %s is terminating", s, ns.Name)}
 	}
+	// The labels first: the agent-platform chart's admission policies admit
+	// the operator's RoleBindings and ServiceAccounts only in a namespace that
+	// carries the organization label, so a namespace whose labels cannot be
+	// brought back gets no further write.
+	if err := r.keepNamespaceLabels(ctx, org, s, ns); err != nil {
+		return err
+	}
 	var errs []error
 	if r.Config.Chart.URL != "" {
 		errs = append(errs, r.ensureChartSource(ctx, ns.Name))
@@ -802,6 +817,52 @@ func (r *OrganizationReconciler) namespace(ctx context.Context, org *orgv1.Organ
 	}
 	logf.FromContext(ctx).Info(s.String()+" created", "namespace", ns.Name)
 	return ns, nil
+}
+
+// keepNamespaceLabels brings two labels of ns, org's namespace of s, back to
+// s.labels: v1alpha1.OrganizationLabel to the organization's name, and
+// v1alpha1.SpaceLabel to public on the public namespace and to none on the
+// organization namespace. The UID label is right already: namespace finds ns
+// by it. It writes these two labels only, by a merge patch without a lock,
+// and only when one of them differs, so the labels of other writers and every
+// other field stay. A write the API server refuses (the agent-platform chart's
+// policy refuses the operator's write to a namespace that does not carry both
+// organization labels) is a cause of AgentPlatformReady=False, not a failure
+// to retry: a retry does not change it. The same chart admits that label edit
+// to the operator only (agent-platform-organization-labels), so a
+// cluster-admin restores the label while that policy's binding is lifted, and
+// the change reconciles the organization again; or a chart that admits the
+// operator's write is installed, and the sync period reconciles it.
+func (r *OrganizationReconciler) keepNamespaceLabels(ctx context.Context, org *orgv1.Organization, s space, ns *corev1.Namespace) error {
+	want := s.labels(org)
+	labels := maps.Clone(ns.Labels)
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	for _, key := range []string{v1alpha1.OrganizationLabel, v1alpha1.SpaceLabel} {
+		if value, ok := want[key]; ok {
+			labels[key] = value
+		} else {
+			delete(labels, key)
+		}
+	}
+	if maps.Equal(labels, ns.Labels) {
+		return nil
+	}
+	before := ns.DeepCopy()
+	ns.Labels = labels
+	if err := r.Client.Patch(ctx, ns, client.MergeFrom(before), client.FieldOwner(fieldManager)); err != nil {
+		if apierrors.IsForbidden(err) {
+			wanted := v1alpha1.OrganizationLabel + "=" + org.Name + " and no " + v1alpha1.SpaceLabel
+			if s.public {
+				wanted = v1alpha1.OrganizationLabel + "=" + org.Name + " and " + v1alpha1.SpaceLabel + "=" + v1alpha1.SpacePublic
+			}
+			return &notReadyError{reason: reasonNamespaceLabelsRefused, message: fmt.Sprintf("the %s %s does not carry the organization's labels (%s), and the API server refused to bring them back: %v; a cluster-admin restores them while the agent-platform chart's agent-platform-organization-labels binding is lifted (that policy admits the edit to the operator only)", s, ns.Name, wanted, err)}
+		}
+		return fmt.Errorf("bring the labels of the %s %s back: %w", s, ns.Name, err)
+	}
+	logf.FromContext(ctx).Info(s.String()+" labels brought back", "namespace", ns.Name)
+	return nil
 }
 
 func (r *OrganizationReconciler) snapshotPrefix(org *orgv1.Organization) string {

@@ -55,6 +55,47 @@ func publicCases(t *testing.T, c *cluster) {
 			"the public namespace is an entry of status.namespaces")
 	})
 
+	t.Run("a public namespace that lost space: public and an organization namespace that got it get the organization's labels back, and other labels stay", func(t *testing.T) {
+		org := c.organization(t, "relabelled")
+		ns := c.readyNamespace(t, org)
+		public := c.publicNamespace(t, org)
+		org = c.get(t, org)
+
+		// As another writer would: the public namespace loses space: public;
+		// the organization namespace gets it, and another organization's
+		// name. Each gets a label of that writer's own.
+		const note, noted = "example.com/note", "kept"
+		c.relabel(t, public, func(l map[string]string) {
+			delete(l, v1alpha1.SpaceLabel)
+			l[note] = noted
+		})
+		c.relabel(t, ns, func(l map[string]string) {
+			l[v1alpha1.SpaceLabel] = v1alpha1.SpacePublic
+			l[v1alpha1.OrganizationLabel] = "someone-else"
+			l[note] = noted
+		})
+
+		// The edits themselves reconcile the organization: no poke.
+		for name, isPublic := range map[string]bool{public.Name: true, ns.Name: false} {
+			want := map[string]string{
+				v1alpha1.OrganizationLabel:    org.Name,
+				v1alpha1.OrganizationUIDLabel: string(org.UID),
+				managedByLabel:                operatorName,
+				"kubernetes.io/metadata.name": name,
+				note:                          noted,
+			}
+			if isPublic {
+				want[v1alpha1.SpaceLabel] = v1alpha1.SpacePublic
+			}
+			require.EventuallyWithT(t, func(ct *assert.CollectT) {
+				got := &corev1.Namespace{}
+				if assert.NoError(ct, c.admin.Get(t.Context(), client.ObjectKey{Name: name}, got)) {
+					assert.Equal(ct, want, got.Labels)
+				}
+			}, timeout, tick, name)
+		}
+	})
+
 	t.Run("a public namespace of that name from another writer is not taken over, and the organization is not Ready", func(t *testing.T) {
 		squatted := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: controller.PublicNamespacePrefix + "public-squatted"}}
 		c.create(t, squatted)
@@ -284,6 +325,17 @@ func (c *cluster) publicNamespace(t *testing.T, org *orgv1.Organization) *corev1
 		}
 	}, timeout, tick)
 	return ns
+}
+
+// relabel changes the labels of ns with edit, as the admin, by a merge patch
+// of what edit changed.
+func (c *cluster) relabel(t *testing.T, ns *corev1.Namespace, edit func(map[string]string)) {
+	t.Helper()
+	got := &corev1.Namespace{}
+	require.NoError(t, c.admin.Get(t.Context(), client.ObjectKeyFromObject(ns), got))
+	before := got.DeepCopy()
+	edit(got.Labels)
+	require.NoError(t, c.admin.Patch(t.Context(), got, client.MergeFrom(before)))
 }
 
 // boundTo is what a RoleBinding binds: a ClusterRole to subjects.

@@ -2,8 +2,9 @@
 The operator's own permissions.
 
 RBAC cannot select namespaces by label, so the ClusterRole lets the
-ServiceAccount create namespaces (an organization's agents-<name> and
-public-agents-<name>) and write RoleBindings, ServiceAccounts,
+ServiceAccount create and patch namespaces (an organization's agents-<name>
+and public-agents-<name>, whose organization and space labels it brings back)
+and write RoleBindings, ServiceAccounts,
 OCIRepositories (updates only of the agent chart's name), network policies
 and ResourceQuotas in every namespace, and
 with curated.enabled write and delete Agents, AgentTemplates, Harnesses,
@@ -65,10 +66,11 @@ rules:
     resources: ["organizations/status"]
     verbs: ["patch"]
   # The organization namespaces agents-<name> and the public namespaces
-  # public-agents-<name>: created, read by name, deleted by the erasure.
+  # public-agents-<name>: created, read by name, patched to bring their
+  # organization and space labels back, deleted by the erasure.
   - apiGroups: [""]
     resources: ["namespaces"]
-    verbs: ["get", "list", "watch", "create", "delete"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
   # The Helm, Flux, ServiceAccountBinding, admins and "everyone" bindings of
   # the organizations' namespaces are written; the others there are read, for a
   # name the operator needs.
