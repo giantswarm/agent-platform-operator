@@ -64,6 +64,8 @@ github.com/fsnotify/fsnotify v1.9.0 h1:2Ml+OJNzbYCTzsxtv8vKSFD9PbJjmhYF14k/jKC7S
 github.com/fsnotify/fsnotify v1.9.0/go.mod h1:8jBTzvmWwFyi3Pb8djgCCO5IBqzKJ/Jwo8TRcHyHii0=
 github.com/fxamacker/cbor/v2 v2.9.1 h1:2rWm8B193Ll4VdjsJY28jxs70IdDsHRWgQYAI80+rMQ=
 github.com/fxamacker/cbor/v2 v2.9.1/go.mod h1:vM4b+DJCtHn+zz7h3FFp/hDAI9WNWCsZj23V5ytsSxQ=
+github.com/giantswarm/credential-api/destinations v0.1.0 h1:jjWx6lMCD2xaa6Q2gFOc6XTVEcgyImgoQri9kYUw2hI=
+github.com/giantswarm/credential-api/destinations v0.1.0/go.mod h1:NRwGgAllKh2Rg4tw7qXvwOP3b+FxZPKhK2dEpbi+1Yc=
 github.com/giantswarm/organization-operator v1.6.5-0.20261202073754-d7dba4542830 h1:xvN3Yc1P0e3+oCZadXn++P8G2B16Z2kD6kVhWuJembY=
 github.com/giantswarm/organization-operator v1.6.5-0.20261202073754-d7dba4542830/go.mod h1:pC8F/EjITGKlMxLdPauJ3zkmV63Vx4/7NRg2RmCbNHk=
 github.com/go-logr/logr v1.4.4 h1:tG4xh9yMsRCAiodLVTxyrkzSZ9+o0L1Kg/+cPVcbP/8=
