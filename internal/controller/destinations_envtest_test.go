@@ -52,8 +52,7 @@ func TestDestinationsEnvtest(t *testing.T) {
 			}, timeout, tick, "the label of %s", ns)
 			list := c.destinations(t, ns)
 			assert.Empty(t, list.Data, ns)
-			assert.Equal(t, controller.ScopeDestinations, list.Labels[controller.ObjectLabel], ns)
-			assert.Equal(t, operatorName, list.Labels[managedByLabel], ns)
+			assert.Empty(t, list.Labels, ns)
 			assert.Empty(t, list.OwnerReferences, ns)
 		}
 	})

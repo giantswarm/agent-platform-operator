@@ -61,7 +61,7 @@ func TestSeedDestinationsSkipsUnservedKinds(t *testing.T) {
 	list, err := readList(t, c)
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"model-key": "provider:Anthropic"}, list.Data)
-	require.Equal(t, ownLabels(ScopeDestinations), list.Labels)
+	require.Empty(t, list.Labels, "the list is not an operator copy: credential-api edits it, which the copies policy would refuse")
 	require.Empty(t, list.OwnerReferences)
 }
 

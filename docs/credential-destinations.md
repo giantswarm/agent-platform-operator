@@ -33,9 +33,11 @@ operator never reads it past its existence, changes it or adds to it, also
 when the namespace's consumers change. A list deleted by hand is created
 again, from the consumers of that time, at the next reconcile.
 
-The list carries `agent-platform.giantswarm.io/organization-object:
-credential-destinations` and `app.kubernetes.io/managed-by:
-agent-platform-operator`, and no ownerReference: it goes with its namespace.
+The list carries no ownerReference, since it goes with its namespace, and none
+of the operator's labels: credential-api adds to it, and the agent-platform
+chart's policy on the operator's copies
+(`agent-platform.giantswarm.io/organization-object`) refuses every write of
+one by anyone but the operator.
 
 ## Rights and admission
 
