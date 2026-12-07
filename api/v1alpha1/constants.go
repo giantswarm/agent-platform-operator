@@ -31,6 +31,14 @@ const (
 	SpaceLabel = "agent-platform.giantswarm.io/space"
 	// SpacePublic is the value of SpaceLabel on a public namespace.
 	SpacePublic = "public"
+	// AgentsLabel, set to AgentsTrue, marks an Agent namespace: the
+	// organization namespace, the public namespace and the platform public
+	// namespace public-agents. The operator sets it on each and keeps it
+	// while it keeps the namespace; muster, credential-api and the
+	// agent-platform chart's admission policies select the namespaces by it.
+	AgentsLabel = "agent-platform.giantswarm.io/agents"
+	// AgentsTrue is the value of AgentsLabel.
+	AgentsTrue = "true"
 
 	// CuratedLabel, set to "true" on an Agent or AgentTemplate in the platform
 	// namespace, makes it curated: the operator copies it, read-only, into
