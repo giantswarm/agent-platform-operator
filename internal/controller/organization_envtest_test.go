@@ -42,7 +42,6 @@ func TestOrganizationEnvtest(t *testing.T) {
 		assert.Equal(t, "agents-payments", ns.Name)
 		assert.Equal(t, "payments", ns.Labels[v1alpha1.OrganizationLabel])
 		assert.Equal(t, string(org.UID), ns.Labels[v1alpha1.OrganizationUIDLabel])
-		assert.Equal(t, v1alpha1.AgentsTrue, ns.Labels[v1alpha1.AgentsLabel])
 		assert.Empty(t, ns.OwnerReferences)
 
 		org = c.get(t, org)

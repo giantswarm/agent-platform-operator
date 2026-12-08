@@ -25,8 +25,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	ctrlsource "sigs.k8s.io/controller-runtime/pkg/source"
-
-	"github.com/giantswarm/agent-platform-operator/api/v1alpha1"
 )
 
 // This file keeps the platform public namespace (Config.PublicNamespace,
@@ -37,10 +35,6 @@ import (
 //
 // In it the reconciler keeps, with the code of the organization namespaces:
 //
-//   - the Agent namespace label (v1alpha1.AgentsLabel) on the namespace, the
-//     one label of it the operator writes;
-//   - the credential-destinations list, created once when the namespace has
-//     none (destinations.go);
 //   - copies of the platform namespace's Harnesses that
 //     PublicNamespaceConfig.Harnesses names (every Harness there), pointed
 //     at the namespace's own pool and at the snapshot prefix
@@ -223,7 +217,7 @@ func (r *PublicNamespaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *PublicNamespaceReconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
 	ns, reconcileErr := r.namespace(ctx)
 	if reconcileErr == nil {
-		reconcileErr = r.reconcile(ctx, ns)
+		reconcileErr = r.reconcile(ctx, ns.Name)
 	}
 	ready, err := readyCondition(reconcileErr, 0)
 	(&publicTarget{cfg: r.Config.PublicNamespace, sink: func(cond metav1.Condition) { r.report(ctx, ns, cond) }}).setCondition(ready)
@@ -257,12 +251,11 @@ func (r *PublicNamespaceReconciler) namespace(ctx context.Context) (*corev1.Name
 	return ns, nil
 }
 
-// reconcile keeps the Agent namespace label of ns and the objects in it,
-// with the code of the organization namespaces.
-func (r *PublicNamespaceReconciler) reconcile(ctx context.Context, namespace *corev1.Namespace) error {
+// reconcile keeps the objects in ns, with the copy code of the organization
+// namespaces.
+func (r *PublicNamespaceReconciler) reconcile(ctx context.Context, ns string) error {
 	copies := &OrganizationReconciler{Client: r.Client, APIReader: r.APIReader, Config: r.Config}
-	ns := namespace.Name
-	errs := []error{r.keepAgentsLabel(ctx, namespace), copies.seedDestinations(ctx, ns)}
+	var errs []error
 	if r.Config.Chart.URL != "" {
 		errs = append(errs, copies.ensureChartSource(ctx, ns))
 	}
@@ -273,31 +266,6 @@ func (r *PublicNamespaceReconciler) reconcile(ctx context.Context, namespace *co
 	}
 	errs = append(errs, copies.keepCurated(ctx, &publicTarget{cfg: r.Config.PublicNamespace, prefix: r.snapshotPrefix()}))
 	return errors.Join(errs...)
-}
-
-// keepAgentsLabel sets v1alpha1.AgentsLabel on ns, the platform public
-// namespace, when it does not carry it. The agent-platform chart creates and
-// owns the namespace, so the operator patches that one label only, by a merge
-// patch without a lock, and leaves every other label and field as it is. A
-// write the API server refuses is a cause of not Ready, not a failure to
-// retry: the copies are kept all the same.
-func (r *PublicNamespaceReconciler) keepAgentsLabel(ctx context.Context, ns *corev1.Namespace) error {
-	if ns.Labels[v1alpha1.AgentsLabel] == v1alpha1.AgentsTrue {
-		return nil
-	}
-	before := ns.DeepCopy()
-	if ns.Labels == nil {
-		ns.Labels = map[string]string{}
-	}
-	ns.Labels[v1alpha1.AgentsLabel] = v1alpha1.AgentsTrue
-	if err := r.Client.Patch(ctx, ns, client.MergeFrom(before), client.FieldOwner(fieldManager)); err != nil {
-		if apierrors.IsForbidden(err) {
-			return &notReadyError{reason: reasonNamespaceLabelsRefused, message: fmt.Sprintf("the platform public namespace %s does not carry %s=%s, and the API server refused to set it: %v", ns.Name, v1alpha1.AgentsLabel, v1alpha1.AgentsTrue, err)}
-		}
-		return fmt.Errorf("set %s on the namespace %s: %w", v1alpha1.AgentsLabel, ns.Name, err)
-	}
-	logf.FromContext(ctx).Info("platform public namespace labelled as an Agent namespace", "namespace", ns.Name)
-	return nil
 }
 
 // snapshotPrefix is s3://<bucket>/<namespace>: no organization's UID is a

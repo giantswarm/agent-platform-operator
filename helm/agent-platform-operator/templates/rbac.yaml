@@ -3,11 +3,7 @@ The operator's own permissions.
 
 RBAC cannot select namespaces by label, so the ClusterRole lets the
 ServiceAccount create and patch namespaces (an organization's agents-<name>
-and public-agents-<name>, whose organization, Agent namespace and space
-labels it brings back, and the platform public namespace, which it labels
-agent-platform.giantswarm.io/agents), create the credential-destinations
-ConfigMap of each of these namespaces and read the MCPServers, ModelConfigs
-and EgressPolicies it is created from
+and public-agents-<name>, whose organization and space labels it brings back)
 and write RoleBindings, ServiceAccounts,
 OCIRepositories (updates only of the agent chart's name), network policies
 and ResourceQuotas in every namespace, and
@@ -153,27 +149,6 @@ rules:
   - apiGroups: ["api.kagent.dev"]
     resources: ["agents"]
     verbs: ["list", "delete"]
-  # The credential-destinations list of each Agent namespace (the
-  # organization's namespaces and the platform public namespace): looked up
-  # by name, and created from the namespace's consumers when it is missing.
-  # RBAC cannot name the object of a create; the agent-platform chart's
-  # agent-platform-credential-destinations-writers policy holds it to the
-  # list. The operator never updates or deletes a list.
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    resourceNames: ["credential-destinations"]
-    verbs: ["get"]
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["create"]
-  # The consumers a missing list is created from: muster's MCPServers and
-  # kagent's ModelConfigs and EgressPolicies.
-  - apiGroups: ["muster.giantswarm.io"]
-    resources: ["mcpservers"]
-    verbs: ["get", "list"]
-  - apiGroups: ["api.kagent.dev"]
-    resources: ["modelconfigs", "egresspolicies"]
-    verbs: ["get", "list"]
   # The ResourceQuota on object counts in every organization namespace.
   - apiGroups: [""]
     resources: ["resourcequotas"]

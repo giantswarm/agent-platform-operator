@@ -41,14 +41,12 @@ func publicCases(t *testing.T, c *cluster) {
 		assert.Equal(t, map[string]string{
 			v1alpha1.OrganizationLabel:    "shared",
 			v1alpha1.OrganizationUIDLabel: string(org.UID),
-			v1alpha1.AgentsLabel:          v1alpha1.AgentsTrue,
 			v1alpha1.SpaceLabel:           v1alpha1.SpacePublic,
 			managedByLabel:                operatorName,
 			"kubernetes.io/metadata.name": public.Name,
 		}, public.Labels)
 		assert.Empty(t, public.OwnerReferences)
 		assert.NotContains(t, ns.Labels, v1alpha1.SpaceLabel, "the organization namespace is labelled public")
-		assert.Equal(t, v1alpha1.AgentsTrue, ns.Labels[v1alpha1.AgentsLabel], "the organization namespace is no Agent namespace")
 
 		assert.Equal(t, ns.Name, agentsNamespace(org))
 		assert.Equal(t, public.Name, ap(org).PublicNamespace)
@@ -69,7 +67,6 @@ func publicCases(t *testing.T, c *cluster) {
 		const note, noted = "example.com/note", "kept"
 		c.relabel(t, public, func(l map[string]string) {
 			delete(l, v1alpha1.SpaceLabel)
-			delete(l, v1alpha1.AgentsLabel)
 			l[note] = noted
 		})
 		c.relabel(t, ns, func(l map[string]string) {
@@ -83,7 +80,6 @@ func publicCases(t *testing.T, c *cluster) {
 			want := map[string]string{
 				v1alpha1.OrganizationLabel:    org.Name,
 				v1alpha1.OrganizationUIDLabel: string(org.UID),
-				v1alpha1.AgentsLabel:          v1alpha1.AgentsTrue,
 				managedByLabel:                operatorName,
 				"kubernetes.io/metadata.name": name,
 				note:                          noted,
