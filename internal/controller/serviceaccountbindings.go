@@ -27,6 +27,7 @@ const ScopeServiceAccountBinding = "service-account-binding"
 // ClusterRole: the ServiceAccount holds the ClusterRole's rules there and in
 // no namespace it is not bound in. Substrate's credential providers read the
 // Secret an actor's credential names in the organization namespace this way.
+// The bindings of one ClusterRole share its RoleBinding, one subject each.
 type ServiceAccountBinding struct {
 	ClusterRole    string               `json:"clusterRole"`
 	ServiceAccount types.NamespacedName `json:"serviceAccount"`
@@ -34,8 +35,8 @@ type ServiceAccountBinding struct {
 
 // ParseServiceAccountBindings reads a JSON list of
 // {"clusterRole": ..., "serviceAccount": {"namespace": ..., "name": ...}};
-// empty is none. The RoleBinding is named after its ClusterRole, so a
-// ClusterRole is listed once.
+// empty is none. A ClusterRole may be listed for several ServiceAccounts, a
+// ServiceAccount once per ClusterRole.
 func ParseServiceAccountBindings(s string) ([]ServiceAccountBinding, error) {
 	if strings.TrimSpace(s) == "" {
 		return nil, nil
@@ -49,7 +50,7 @@ func ParseServiceAccountBindings(s string) ([]ServiceAccountBinding, error) {
 	if dec.More() {
 		return nil, errors.New("not a JSON list of {clusterRole, serviceAccount: {namespace, name}}: data after the list")
 	}
-	seen := map[string]bool{}
+	seen := map[ServiceAccountBinding]bool{}
 	for _, b := range out {
 		// RBAC object names are path segments: a ClusterRole name is a valid
 		// RoleBinding name.
@@ -65,10 +66,10 @@ func ParseServiceAccountBindings(s string) ([]ServiceAccountBinding, error) {
 		if msgs := validation.IsDNS1123Subdomain(b.ServiceAccount.Name); len(msgs) > 0 {
 			return nil, fmt.Errorf("ClusterRole %q: ServiceAccount %q: %s", b.ClusterRole, b.ServiceAccount.Name, strings.Join(msgs, "; "))
 		}
-		if seen[b.ClusterRole] {
-			return nil, fmt.Errorf("ClusterRole %q is listed twice: its RoleBinding is named after it", b.ClusterRole)
+		if seen[b] {
+			return nil, fmt.Errorf("ClusterRole %q is listed twice for ServiceAccount %s", b.ClusterRole, b.ServiceAccount)
 		}
-		seen[b.ClusterRole] = true
+		seen[b] = true
 	}
 	return out, nil
 }
@@ -85,17 +86,26 @@ func (r *OrganizationReconciler) boundClusterRole(name string) bool {
 }
 
 // keepServiceAccountBindings keeps in ns one RoleBinding per configured
-// ServiceAccountBinding, named after its ClusterRole, and deletes the
-// reconciler's bindings of a ClusterRole no longer configured.
+// ClusterRole, named after it, with a subject for each ServiceAccount bound
+// to it in the configured order, and deletes the reconciler's bindings of a
+// ClusterRole no longer configured.
 func (r *OrganizationReconciler) keepServiceAccountBindings(ctx context.Context, ns string) error {
 	var errs []error
+	var order []string
+	subjects := map[string][]rbacv1.Subject{}
 	for _, b := range r.Config.ServiceAccountBindings {
+		if _, listed := subjects[b.ClusterRole]; !listed {
+			order = append(order, b.ClusterRole)
+		}
+		subjects[b.ClusterRole] = append(subjects[b.ClusterRole], rbacv1.Subject{
+			Kind: rbacv1.ServiceAccountKind, Name: b.ServiceAccount.Name, Namespace: b.ServiceAccount.Namespace,
+		})
+	}
+	for _, clusterRole := range order {
 		errs = append(errs, r.ensureRoleBinding(ctx, &rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: b.ClusterRole, Namespace: ns, Labels: ownLabels(ScopeServiceAccountBinding)},
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindClusterRole, Name: b.ClusterRole},
-			Subjects: []rbacv1.Subject{{
-				Kind: rbacv1.ServiceAccountKind, Name: b.ServiceAccount.Name, Namespace: b.ServiceAccount.Namespace,
-			}},
+			ObjectMeta: metav1.ObjectMeta{Name: clusterRole, Namespace: ns, Labels: ownLabels(ScopeServiceAccountBinding)},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindClusterRole, Name: clusterRole},
+			Subjects:   subjects[clusterRole],
 		}))
 	}
 	have := &rbacv1.RoleBindingList{}

@@ -86,8 +86,12 @@ rules:
       {{- if .Values.commitMode.sourceRef.name }}
       - {{ .Values.commitMode.clusterRole | quote }}
       {{- end }}
+      {{- $bound := list }}
       {{- range .Values.serviceAccountBindings }}
-      - {{ .clusterRole | quote }}
+      {{- $bound = append $bound .clusterRole }}
+      {{- end }}
+      {{- range uniq $bound }}
+      - {{ . | quote }}
       {{- end }}
     verbs: ["bind"]
   # The Helm and worker ServiceAccounts, and the organization's Flux
