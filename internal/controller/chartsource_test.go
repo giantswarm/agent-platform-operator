@@ -30,6 +30,9 @@ const (
 	fieldProvider = "provider"
 	fieldTimeout  = "timeout"
 	providerValue = "generic"
+	fieldInsecure = "insecure"
+	noteLabel     = "example.com/note"
+	noteValue     = "kept"
 )
 
 // chart is the operator's configured agent chart source: what the platform
@@ -70,7 +73,7 @@ func oldSpec() map[string]any {
 		fieldInterval: "10m",
 		fieldURL:      "oci://gsoci.azurecr.io/charts/giantswarm/agent",
 		fieldRef:      map[string]any{fieldSemver: "2.6.x", "semverFilter": "-dev", "tag": "2.6.0"},
-		"insecure":    true,
+		fieldInsecure: true,
 		fieldProvider: providerValue,
 	}
 }
@@ -82,7 +85,7 @@ func oldSpec() map[string]any {
 func TestEnsureChartSource(t *testing.T) {
 	own := ownLabels(ScopeNamespace)
 	defaulted := map[string]any{fieldProvider: providerValue, fieldTimeout: "60s"}
-	withNote := map[string]string{ObjectLabel: ScopeNamespace, managedByLabel: managedByValue, "example.com/note": "kept"}
+	withNote := map[string]string{ObjectLabel: ScopeNamespace, managedByLabel: managedByValue, noteLabel: noteValue}
 	tests := []struct {
 		name     string
 		existing *unstructured.Unstructured
@@ -101,7 +104,7 @@ func TestEnsureChartSource(t *testing.T) {
 		{
 			name:       "an older source moves to the configured url, range and interval, keeping the fields and labels it does not derive",
 			existing:   chartCopy(withNote, oldSpec()),
-			want:       chartSpec(map[string]any{"insecure": true, fieldProvider: providerValue}),
+			want:       chartSpec(map[string]any{fieldInsecure: true, fieldProvider: providerValue}),
 			wantLabels: withNote,
 			writes:     1,
 		},
@@ -122,7 +125,7 @@ func TestEnsureChartSource(t *testing.T) {
 		},
 		{
 			name:       "a missing own label alone is written, the other labels kept",
-			existing:   chartCopy(map[string]string{ObjectLabel: ScopeNamespace, "example.com/note": "kept"}, chartSpec(nil)),
+			existing:   chartCopy(map[string]string{ObjectLabel: ScopeNamespace, noteLabel: noteValue}, chartSpec(nil)),
 			want:       chartSpec(nil),
 			wantLabels: withNote,
 			writes:     1,

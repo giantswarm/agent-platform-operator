@@ -15,10 +15,10 @@ Reconciles each Organization (security.giantswarm.io) with the Agent Platform en
 | image.name | string | `"giantswarm/agent-platform-operator"` | Image repository, below `registry.domain`. |
 | image.tag | string | `""` | Image tag. Defaults to the chart appVersion. |
 | registry.domain | string | `"gsoci.azurecr.io"` | Image registry. |
-| platformNamespace | string | `"kagent"` | The platform namespace (kagent's) the network policies are copied from. |
+| platformNamespace | string | `"kagent"` | The platform namespace (kagent's) the network policies are copied from. The operator also keeps the agent chart's OCIRepository there (adopting the one agent-manager created with the first agent), which a platform editor may only read. |
 | networkPolicy.flavor | string | `""` | Kind of the network policies copied into every organization namespace and public namespace: `kubernetes` (NetworkPolicy) or `cilium` (CiliumNetworkPolicy). Empty copies none. |
 | networkPolicy.names | list | `[]` | Names of the network policies in `platformNamespace` copied into every organization namespace and public namespace (the platform's worker policy, `substrate-workers` with Cilium, `substrate-workers-ingress` with Kubernetes network policies). |
-| agentChart.ociUrl | string | `"oci://gsoci.azurecr.io/charts/giantswarm/agent"` | OCI URL of the agent chart. The OCIRepository kept in every organization namespace and public namespace is named after its last segment (`agent`); the organization's HelmReleases reference it by that name. Every reconcile resets its url, interval and ref to these values. Empty keeps none. |
+| agentChart.ociUrl | string | `"oci://gsoci.azurecr.io/charts/giantswarm/agent"` | OCI URL of the agent chart. The OCIRepository kept in every organization namespace and public namespace, and in `platformNamespace`, is named after its last segment (`agent`); the organization's HelmReleases reference it by that name. Every reconcile resets its url, interval and ref to these values. Empty keeps none. |
 | agentChart.semver | string | `"2.x"` | Semver range the OCIRepository tracks. |
 | agentChart.semverFilter | string | `""` | Regular expression the chart's tags must match before the range is evaluated (the OCIRepository's `ref.semverFilter`); empty filters nothing. |
 | agentChart.interval | string | `"30m"` | OCIRepository.spec.interval. |

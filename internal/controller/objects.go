@@ -217,6 +217,50 @@ func (r *OrganizationReconciler) ensureScoped(ctx context.Context, ns, scope str
 // the same mark. A configured range of no or several majors creates and
 // moves nothing (reason ChartRangeInvalid).
 func (r *OrganizationReconciler) ensureChartSource(ctx context.Context, ns string) error {
+	return r.keepChartSource(ctx, ns, false)
+}
+
+// adoptChartSource is ensureChartSource that also adopts, in place, a chart
+// source of that name the operator did not write while it is agent-manager's
+// (labelled app.kubernetes.io/managed-by: agent-manager, or by an older
+// release with no such label) and no other writer's (adoptable): the
+// operator's labels are set and the derived fields brought to the
+// configuration, with the same wait for migrate across a major. The object
+// stays the same, so the HelmReleases whose chartRef names it keep
+// resolving. One another writer keeps is left as it is: a cause of not
+// Ready (NameTaken). For the platform namespace, where agent-manager created
+// the chart source with the first agent before the operator kept it.
+func (r *OrganizationReconciler) adoptChartSource(ctx context.Context, ns string) error {
+	return r.keepChartSource(ctx, ns, true)
+}
+
+// agentManager is agent-manager's app.kubernetes.io/managed-by value.
+const agentManager = "agent-manager"
+
+// fluxOwnerLabels mark an object a Flux Kustomization or HelmRelease applies.
+var fluxOwnerLabels = []string{"kustomize.toolkit.fluxcd.io/name", "helm.toolkit.fluxcd.io/name"}
+
+// adoptable is why the chart source obj cannot be adopted (adoptChartSource),
+// empty when it can: it carries the operator's ObjectLabel of another scope,
+// another manager's managed-by, or a Flux owner's label (Flux would write it
+// back and prune it with its file).
+func adoptable(obj client.Object) string {
+	labels := obj.GetLabels()
+	if scope, ok := labels[ObjectLabel]; ok {
+		return fmt.Sprintf("it carries %s=%s", ObjectLabel, scope)
+	}
+	if by := labels[managedByLabel]; by != "" && by != agentManager {
+		return fmt.Sprintf("it carries %s=%s", managedByLabel, by)
+	}
+	for _, l := range fluxOwnerLabels {
+		if owner, ok := labels[l]; ok {
+			return fmt.Sprintf("Flux applies it (%s=%s): change it where Flux applies it from", l, owner)
+		}
+	}
+	return ""
+}
+
+func (r *OrganizationReconciler) keepChartSource(ctx context.Context, ns string, adopt bool) error {
 	want := r.Config.Chart.object(ns)
 	wantLabels := stamp(want, ns, ScopeNamespace, "")
 	kind := want.GetKind()
@@ -245,9 +289,16 @@ func (r *OrganizationReconciler) ensureChartSource(ctx context.Context, ns strin
 	case err != nil:
 		return fmt.Errorf("get %s %s/%s: %w", kind, ns, want.GetName(), err)
 	}
+	adopting := false
 	if existing.GetLabels()[ObjectLabel] != ScopeNamespace {
-		logf.FromContext(ctx).V(1).Info("leaving an object the reconciler did not write", "namespace", ns, "kind", kind, "name", want.GetName())
-		return nil
+		if !adopt {
+			logf.FromContext(ctx).V(1).Info("leaving an object the reconciler did not write", "namespace", ns, "kind", kind, "name", want.GetName())
+			return nil
+		}
+		if why := adoptable(existing); why != "" {
+			return &notReadyError{reason: reasonNameTaken, message: fmt.Sprintf("the %s %s/%s is not the operator's to adopt, so the operator leaves it as it is: %s", kind, ns, want.GetName(), why)}
+		}
+		adopting = true
 	}
 	spec, _ := existing.Object["spec"].(map[string]any)
 	if spec == nil {
@@ -301,7 +352,7 @@ func (r *OrganizationReconciler) ensureChartSource(ctx context.Context, ns strin
 		return held
 	}
 	logf.FromContext(ctx).Info("organization chart source updated", "namespace", ns, "kind", kind, "name", want.GetName(),
-		"from", from, "to", wantSpec)
+		"from", from, "to", wantSpec, "adopted", adopting)
 	return held
 }
 

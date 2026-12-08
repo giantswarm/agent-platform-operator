@@ -72,10 +72,10 @@ func run() error {
 		everyoneSubjects          string
 		publicNamespaceHarnesses  string
 	)
-	flag.StringVar(&cfg.PlatformNamespace, "platform-namespace", "kagent", "The platform namespace the network policies are copied from")
+	flag.StringVar(&cfg.PlatformNamespace, "platform-namespace", "kagent", "The platform namespace the network policies and curated objects are copied from, where the operator also keeps the agent chart's OCIRepository")
 	flag.StringVar(&networkPolicyFlavor, "network-policy-flavor", "", "Kind of the network policies copied into an organization namespace: kubernetes (NetworkPolicy) or cilium (CiliumNetworkPolicy); empty copies none")
 	flag.StringVar(&networkPolicies, "network-policies", "", "Comma-separated names of the network policies copied from --platform-namespace into every organization namespace")
-	flag.StringVar(&cfg.Chart.URL, "agent-chart-oci-url", "oci://gsoci.azurecr.io/charts/giantswarm/agent", "OCI URL of the agent chart; the OCIRepository in every organization namespace is named after its last segment. Empty keeps no OCIRepository")
+	flag.StringVar(&cfg.Chart.URL, "agent-chart-oci-url", "oci://gsoci.azurecr.io/charts/giantswarm/agent", "OCI URL of the agent chart; the OCIRepository the operator keeps in every organization namespace, in --platform-public-namespace and in --platform-namespace (adopting the one agent-manager created there) is named after its last segment. Empty keeps no OCIRepository")
 	flag.StringVar(&cfg.Chart.Semver, "agent-chart-semver", "2.x", "Semver range the OCIRepository tracks")
 	flag.StringVar(&cfg.Chart.SemverFilter, "agent-chart-semver-filter", "", "Regular expression the agent chart's tags must match before the range is evaluated, as the OCIRepository's ref.semverFilter; empty filters nothing")
 	flag.StringVar(&cfg.Chart.Interval, "ocirepository-interval", "30m", "OCIRepository.spec.interval of the agent chart's source")
@@ -281,6 +281,15 @@ func run() error {
 		}
 		if err := p.SetupWithManager(mgr); err != nil {
 			return fmt.Errorf("public namespace controller: %w", err)
+		}
+	}
+	if cfg.Chart.URL != "" {
+		p := &controller.PlatformNamespaceReconciler{
+			Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Config: cfg,
+			Recorder: mgr.GetEventRecorder(eventReporter), SyncPeriod: syncPeriod,
+		}
+		if err := p.SetupWithManager(mgr); err != nil {
+			return fmt.Errorf("platform namespace controller: %w", err)
 		}
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
