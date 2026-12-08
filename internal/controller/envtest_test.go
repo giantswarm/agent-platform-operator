@@ -104,6 +104,8 @@ const (
 	bindingClusterRole = "k8s-credential-provider-secret-reader"
 	bindingNS          = "ate-system"
 	bindingSA          = "k8s-credential-provider"
+	// bindingSecondSA shares bindingClusterRole with bindingSA.
+	bindingSecondSA = "google-access-token-credential-provider"
 )
 
 var (
@@ -172,7 +174,7 @@ func startEnvtest(t *testing.T, options ...func(*controller.Config)) *cluster {
 		"--set", "erasure.substrate.audience=ate-api",
 		// The Role for the Events regarding the platform public namespace.
 		"--set", "platformPublicNamespace.name="+publicNS,
-		"--set-json", `serviceAccountBindings=[{"clusterRole":"`+bindingClusterRole+`","serviceAccount":{"namespace":"`+bindingNS+`","name":"`+bindingSA+`"}}]`,
+		"--set-json", `serviceAccountBindings=[{"clusterRole":"`+bindingClusterRole+`","serviceAccount":{"namespace":"`+bindingNS+`","name":"`+bindingSA+`"}},{"clusterRole":"`+bindingClusterRole+`","serviceAccount":{"namespace":"`+bindingNS+`","name":"`+bindingSecondSA+`"}}]`,
 	).Output()
 	require.NoError(t, err, "helm template: %s", stderrOf(err))
 
@@ -257,6 +259,7 @@ func startEnvtest(t *testing.T, options ...func(*controller.Config)) *cluster {
 		HelmClusterRole:    helmClusterRole,
 		ServiceAccountBindings: []controller.ServiceAccountBinding{
 			{ClusterRole: bindingClusterRole, ServiceAccount: types.NamespacedName{Namespace: bindingNS, Name: bindingSA}},
+			{ClusterRole: bindingClusterRole, ServiceAccount: types.NamespacedName{Namespace: bindingNS, Name: bindingSecondSA}},
 		},
 		// As the agent-platform chart forwards its tenants.platform.users,
 		// through the chart's flag.

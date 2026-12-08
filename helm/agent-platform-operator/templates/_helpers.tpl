@@ -55,21 +55,22 @@ empty without a flavor or without names.
 {{- end -}}
 
 {{/*
-serviceAccountBindings is the --service-account-bindings JSON list. A
-binding's RoleBinding is named after its ClusterRole, so a ClusterRole is
-listed once and takes neither the Helm ServiceAccount's binding name nor the
-Flux one.
+serviceAccountBindings is the --service-account-bindings JSON list. The
+bindings of a ClusterRole share a RoleBinding named after it, which takes
+neither the Helm ServiceAccount's binding name nor the Flux one; a
+ServiceAccount is listed once per ClusterRole.
 */}}
 {{- define "serviceAccountBindings" -}}
 {{- $seen := dict }}
 {{- range .Values.serviceAccountBindings }}
-{{- if hasKey $seen .clusterRole }}
-{{- fail (printf "serviceAccountBindings: ClusterRole %q is listed twice: its RoleBinding is named after it" .clusterRole) }}
+{{- $key := printf "%s/%s/%s" .clusterRole .serviceAccount.namespace .serviceAccount.name }}
+{{- if hasKey $seen $key }}
+{{- fail (printf "serviceAccountBindings: ClusterRole %q is listed twice for ServiceAccount %s/%s" .clusterRole .serviceAccount.namespace .serviceAccount.name) }}
 {{- end }}
 {{- if or (eq .clusterRole $.Values.helmReleaseServiceAccount) (eq .clusterRole "organization-flux") }}
 {{- fail (printf "serviceAccountBindings: the RoleBinding of ClusterRole %q would take the name of the operator's Helm or Flux binding" .clusterRole) }}
 {{- end }}
-{{- $_ := set $seen .clusterRole true }}
+{{- $_ := set $seen $key true }}
 {{- end }}
 {{- toJson .Values.serviceAccountBindings }}
 {{- end }}

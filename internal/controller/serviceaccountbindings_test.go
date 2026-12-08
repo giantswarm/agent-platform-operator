@@ -39,9 +39,17 @@ func TestParseServiceAccountBindings(t *testing.T) {
 		{name: "an invalid namespace", in: `[{"clusterRole":"reader","serviceAccount":{"namespace":"ATE","name":"p"}}]`, wantErr: `namespace "ATE"`},
 		{name: "no ServiceAccount name", in: `[{"clusterRole":"reader","serviceAccount":{"namespace":"ate-system"}}]`, wantErr: `ServiceAccount ""`},
 		{
-			name:    "a ClusterRole listed twice",
-			in:      `[{"clusterRole":"reader","serviceAccount":{"namespace":"ate-system","name":"a"}},{"clusterRole":"reader","serviceAccount":{"namespace":"ate-system","name":"b"}}]`,
-			wantErr: `ClusterRole "reader" is listed twice`,
+			name: "a ClusterRole for two ServiceAccounts",
+			in:   `[{"clusterRole":"manager","serviceAccount":{"namespace":"ate-system","name":"a"}},{"clusterRole":"manager","serviceAccount":{"namespace":"ate-system","name":"b"}}]`,
+			want: []controller.ServiceAccountBinding{
+				{ClusterRole: "manager", ServiceAccount: types.NamespacedName{Namespace: bindingNS, Name: "a"}},
+				{ClusterRole: "manager", ServiceAccount: types.NamespacedName{Namespace: bindingNS, Name: "b"}},
+			},
+		},
+		{
+			name:    "a ClusterRole listed twice for one ServiceAccount",
+			in:      `[{"clusterRole":"manager","serviceAccount":{"namespace":"ate-system","name":"a"}},{"clusterRole":"manager","serviceAccount":{"namespace":"ate-system","name":"a"}}]`,
+			wantErr: `ClusterRole "manager" is listed twice for ServiceAccount ate-system/a`,
 		},
 	}
 	for _, tt := range tests {

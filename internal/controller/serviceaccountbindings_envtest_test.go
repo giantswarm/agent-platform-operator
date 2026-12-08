@@ -22,12 +22,14 @@ func serviceAccountBindingCases(t *testing.T, c *cluster) {
 		rb := &rbacv1.RoleBinding{}
 		require.NoError(t, c.admin.Get(t.Context(), client.ObjectKey{Namespace: ns.Name, Name: bindingClusterRole}, rb))
 		assert.Equal(t, rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindClusterRole, Name: bindingClusterRole}, rb.RoleRef)
-		assert.Equal(t, []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: bindingSA, Namespace: bindingNS}}, rb.Subjects)
+		assert.Equal(t, boundSubjects, rb.Subjects)
 		assert.Equal(t, controller.ScopeServiceAccountBinding, rb.Labels[controller.ObjectLabel])
 
 		assert.True(t, c.canGetSecret(t, ns.Name), "the ServiceAccount cannot read Secrets in its organization namespace %s", ns.Name)
 		assert.False(t, c.canGetSecret(t, platformNS), "the ServiceAccount reads Secrets in the platform namespace %s", platformNS)
 		assert.False(t, c.canGetSecret(t, bindingNS), "the ServiceAccount reads Secrets in its own namespace %s", bindingNS)
+		assert.True(t, c.canGetSecretAs(t, "system:serviceaccount:"+bindingNS+":"+bindingSecondSA,
+			[]string{"system:serviceaccounts", "system:serviceaccounts:" + bindingNS}, ns.Name), "the second ServiceAccount of the ClusterRole cannot read Secrets in %s", ns.Name)
 	})
 
 	t.Run("a changed ServiceAccount binding is restored", func(t *testing.T) {
@@ -41,7 +43,7 @@ func serviceAccountBindingCases(t *testing.T, c *cluster) {
 		require.EventuallyWithT(t, func(ct *assert.CollectT) {
 			got := &rbacv1.RoleBinding{}
 			if assert.NoError(ct, c.admin.Get(t.Context(), client.ObjectKey{Namespace: ns.Name, Name: bindingClusterRole}, got)) {
-				assert.Equal(ct, []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: bindingSA, Namespace: bindingNS}}, got.Subjects)
+				assert.Equal(ct, boundSubjects, got.Subjects)
 			}
 		}, timeout, tick)
 	})
@@ -67,6 +69,13 @@ func serviceAccountBindingCases(t *testing.T, c *cluster) {
 		require.NoError(t, c.admin.Get(t.Context(), client.ObjectKeyFromObject(other), &rbacv1.RoleBinding{}))
 		require.NoError(t, c.admin.Get(t.Context(), client.ObjectKey{Namespace: ns.Name, Name: bindingClusterRole}, &rbacv1.RoleBinding{}))
 	})
+}
+
+// boundSubjects are the subjects of bindingClusterRole's RoleBinding: both
+// ServiceAccounts configured for it, in the configured order.
+var boundSubjects = []rbacv1.Subject{
+	{Kind: rbacv1.ServiceAccountKind, Name: bindingSA, Namespace: bindingNS},
+	{Kind: rbacv1.ServiceAccountKind, Name: bindingSecondSA, Namespace: bindingNS},
 }
 
 // canGetSecret asks the API server's authorizer whether the bound
