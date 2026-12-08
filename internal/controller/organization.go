@@ -35,8 +35,8 @@
 //   - the Helm ServiceAccount the organization's HelmReleases run as, with its
 //     RoleBinding to the ClusterRole Config.HelmClusterRole
 //     (agent-platform-tenant-flux by default);
-//   - a RoleBinding of each ServiceAccountBinding's ClusterRole to its
-//     ServiceAccount in another namespace (Config.ServiceAccountBindings),
+//   - a RoleBinding of each AdditionalRoleBinding's ClusterRole to its
+//     subjects in another namespace (Config.AdditionalRoleBindings),
 //     named after the ClusterRole, deleted when it is no longer configured;
 //   - the RoleBinding organization-admins (admins.go), which binds
 //     agent-platform:admin to the subjects of the organization's spec.admins,
@@ -186,10 +186,10 @@ type Config struct {
 	// organization namespace. Empty HelmServiceAccount keeps neither.
 	HelmServiceAccount string
 	HelmClusterRole    string
-	// ServiceAccountBindings are the ClusterRoles bound in every
-	// organization namespace and public namespace to a ServiceAccount of
+	// AdditionalRoleBindings are the ClusterRoles bound in every
+	// organization namespace and public namespace to ServiceAccounts of
 	// another namespace; empty binds none.
-	ServiceAccountBindings []ServiceAccountBinding
+	AdditionalRoleBindings []AdditionalRoleBinding
 	// Everyone are the installation's "everyone" subjects, bound to
 	// PlatformUserClusterRole in every public namespace (ParseSubjects); empty
 	// binds none.
@@ -709,7 +709,7 @@ func (r *OrganizationReconciler) reconcileSpace(ctx context.Context, org *orgv1.
 	if sa := r.Config.HelmServiceAccount; sa != "" {
 		errs = append(errs, r.ensureServiceAccount(ctx, ns.Name, sa, ScopeNamespace), r.ensureHelmRoleBinding(ctx, ns.Name))
 	}
-	errs = append(errs, r.keepServiceAccountBindings(ctx, ns.Name), r.keepAdmins(ctx, org, ns.Name))
+	errs = append(errs, r.keepAdditionalRoleBindings(ctx, ns.Name), r.keepAdmins(ctx, org, ns.Name))
 	if s.public {
 		errs = append(errs, r.keepEveryone(ctx, ns.Name))
 	}

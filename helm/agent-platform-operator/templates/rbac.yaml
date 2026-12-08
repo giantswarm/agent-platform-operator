@@ -42,7 +42,7 @@ The operator binds these ClusterRoles and nothing else: `bind` on those
 names, no `escalate`, no cluster-admin. agent-platform-tenant-flux for
 the organization's Helm ServiceAccount, agent-platform:organization-flux for
 the organization's Flux ServiceAccount (commit mode), each
-serviceAccountBindings ClusterRole for its ServiceAccount,
+additionalRoleBindings ClusterRole for its subjects,
 agent-platform:admin for the organization's admins (spec.admins, by the
 RoleBinding organization-admins), in the organization's namespaces only, and
 agent-platform:platform-user for the installation's "everyone"
@@ -87,8 +87,8 @@ rules:
       - {{ .Values.commitMode.clusterRole | quote }}
       {{- end }}
       {{- $bound := list }}
-      {{- range .Values.serviceAccountBindings }}
-      {{- $bound = append $bound .clusterRole }}
+      {{- range .Values.additionalRoleBindings }}
+      {{- $bound = append $bound .clusterRoleName }}
       {{- end }}
       {{- range uniq $bound }}
       - {{ . | quote }}

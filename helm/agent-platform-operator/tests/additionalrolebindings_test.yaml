@@ -1,0 +1,55 @@
+suite: additional role bindings
+templates:
+  - templates/deployment.yaml
+  - templates/rbac.yaml
+tests:
+  - it: binds a ClusterRole listed in two entries once
+    template: templates/rbac.yaml
+    set:
+      additionalRoleBindings:
+        - clusterRoleName: credential-api:manager
+          subjects: [{kind: ServiceAccount, namespace: agent-platform, name: agent-manager}]
+        - clusterRoleName: credential-api:manager
+          subjects: [{kind: ServiceAccount, namespace: agent-platform, name: connector-manager}]
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - equal:
+          path: rules[?(@.verbs[0] == "bind")].resourceNames
+          value:
+            - agent-platform-tenant-flux
+            - agent-platform:admin
+            - agent-platform:platform-user
+            - credential-api:manager
+  - it: passes the entries as given
+    template: templates/deployment.yaml
+    set:
+      additionalRoleBindings:
+        - clusterRoleName: credential-api:manager
+          subjects: [{kind: ServiceAccount, namespace: agent-platform, name: agent-manager}]
+        - clusterRoleName: credential-api:manager
+          subjects: [{kind: ServiceAccount, namespace: agent-platform, name: connector-manager}]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: '--additional-role-bindings=[{"clusterRoleName":"credential-api:manager","subjects":[{"kind":"ServiceAccount","name":"agent-manager","namespace":"agent-platform"}]},{"clusterRoleName":"credential-api:manager","subjects":[{"kind":"ServiceAccount","name":"connector-manager","namespace":"agent-platform"}]}]'
+  - it: refuses a ClusterRole listed twice for one ServiceAccount
+    template: templates/deployment.yaml
+    set:
+      additionalRoleBindings:
+        - clusterRoleName: credential-api:manager
+          subjects: [{kind: ServiceAccount, namespace: agent-platform, name: agent-manager}]
+        - clusterRoleName: credential-api:manager
+          subjects: [{kind: ServiceAccount, namespace: agent-platform, name: agent-manager}]
+    asserts:
+      - failedTemplate:
+          errorPattern: ClusterRole "credential-api:manager" is listed twice for ServiceAccount agent-platform/agent-manager
+  - it: refuses a subject that is not a ServiceAccount
+    template: templates/deployment.yaml
+    set:
+      additionalRoleBindings:
+        - clusterRoleName: reader
+          subjects: [{kind: Group, namespace: x, name: system:authenticated}]
+    asserts:
+      - failedTemplate: {}
