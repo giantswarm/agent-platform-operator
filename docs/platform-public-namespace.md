@@ -28,13 +28,6 @@ namespace is fixed, the Harnesses are `kagent.harness.name` and each
 
 ## What the operator keeps there
 
-- The label `agent-platform.giantswarm.io/agents: "true"` on the namespace,
-  which marks it as an Agent namespace. It is the one label of the namespace
-  the operator writes, by a patch of that label alone; the agent-platform
-  chart's admission policies must admit that write (see "Admission").
-- The ConfigMap `credential-destinations`, created once when the namespace
-  has none and never changed: see
-  [credential destinations](credential-destinations.md).
 - A copy of each Harness that `harnesses` names. The copy points at the
   namespace's own WorkerPool copy and at the snapshot location
   `s3://<snapshots.bucket>/public-agents/<harness>`. kagent's memory and the
@@ -105,8 +98,6 @@ exception for `public-agents`, they refuse every write of the operator there.
 The exception (giantswarm/giantswarm#39702) admits only the Harnesses, the
 WorkerPool, the network policies, the OCIRepository and the WorkerPool's
 ServiceAccount, and holds the workers there as in an organization namespace.
-While the API server refuses the label write, the state is not Ready with
-reason `NamespaceLabelsRefused`, and the copies are kept all the same.
 
 ## Exit
 

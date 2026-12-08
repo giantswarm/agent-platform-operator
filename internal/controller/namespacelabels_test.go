@@ -44,7 +44,6 @@ func TestNamespaceLabelsRefused(t *testing.T) {
 	public := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: PublicNamespacePrefix + name, Labels: map[string]string{
 		v1alpha1.OrganizationLabel:    name,
 		v1alpha1.OrganizationUIDLabel: string(org.UID),
-		v1alpha1.AgentsLabel:          v1alpha1.AgentsTrue,
 		v1alpha1.SpaceLabel:           v1alpha1.SpacePublic,
 	}}}
 
