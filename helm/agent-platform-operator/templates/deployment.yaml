@@ -38,8 +38,8 @@ spec:
             - --agent-chart-migration-report={{ .Values.agentChart.migrationReport }}
             - --agent-chart-migration-poll={{ .Values.agentChart.migrationPoll }}
             - --helmrelease-service-account={{ .Values.helmReleaseServiceAccount }}
-            {{- with .Values.serviceAccountBindings }}
-            - {{ printf "--service-account-bindings=%s" (include "serviceAccountBindings" $) | quote }}
+            {{- with .Values.additionalRoleBindings }}
+            - {{ printf "--additional-role-bindings=%s" (include "additionalRoleBindings" $) | quote }}
             {{- end }}
             {{- with .Values.publicNamespace.everyone }}
             - {{ printf "--everyone-subjects=%s" (toJson .) | quote }}

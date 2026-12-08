@@ -453,7 +453,7 @@ func TestOrganizationEnvtest(t *testing.T) {
 	curatedCases(t, c)
 	referenceCases(t, c)
 	fluxCases(t, c)
-	serviceAccountBindingCases(t, c)
+	additionalRoleBindingCases(t, c)
 	adminsCases(t, c)
 	publicCases(t, c)
 	erasureCases(t, c)
