@@ -3,6 +3,53 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
+        "additionalRoleBindings": {
+            "type": "array",
+            "description": "ClusterRoles bound to ServiceAccounts of another namespace in every organization namespace and public namespace, as Capsule's Tenant `additionalRoleBindings`: `{clusterRoleName, subjects}`, the subjects RBAC subjects of kind ServiceAccount. Substrate's credential providers' Secret readers read the Secret an actor's credential names there this way. Each ClusterRole is bound by one RoleBinding named after it (not the Helm or Flux binding's name) that holds the subjects of all its entries, and the operator gets `bind` on it; a ClusterRole removed from the list loses its bindings. The agent-platform chart's admission policy holds which ServiceAccounts the operator binds there.",
+            "items": {
+                "type": "object",
+                "required": [
+                    "clusterRoleName",
+                    "subjects"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                    "clusterRoleName": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "subjects": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": [
+                                "kind",
+                                "namespace",
+                                "name"
+                            ],
+                            "additionalProperties": false,
+                            "properties": {
+                                "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                        "ServiceAccount"
+                                    ]
+                                },
+                                "name": {
+                                    "type": "string",
+                                    "minLength": 1
+                                },
+                                "namespace": {
+                                    "type": "string",
+                                    "minLength": 1
+                                }
+                            }
+                        },
+                        "minItems": 1
+                    }
+                }
+            }
+        },
         "agentChart": {
             "type": "object",
             "additionalProperties": false,
@@ -556,42 +603,6 @@
                     "type": "object",
                     "description": "Annotations of the operator's ServiceAccount, for example `eks.amazonaws.com/role-arn`: the IRSA role used to delete snapshots under the organizations' prefixes of `snapshots.bucket`.",
                     "additionalProperties": true
-                }
-            }
-        },
-        "serviceAccountBindings": {
-            "type": "array",
-            "description": "ClusterRoles bound to a ServiceAccount of another namespace in every organization namespace and public namespace, such as Substrate's credential providers' Secret readers, which read the Secret an actor's credential names there. Each ClusterRole is bound by a RoleBinding named after it (listed once, not the Helm or Flux binding's name), and the operator gets `bind` on it; a ClusterRole removed from the list loses its bindings. The agent-platform chart's admission policy holds which ServiceAccounts the operator binds there.",
-            "items": {
-                "type": "object",
-                "required": [
-                    "clusterRole",
-                    "serviceAccount"
-                ],
-                "additionalProperties": false,
-                "properties": {
-                    "clusterRole": {
-                        "type": "string",
-                        "minLength": 1
-                    },
-                    "serviceAccount": {
-                        "type": "object",
-                        "required": [
-                            "namespace",
-                            "name"
-                        ],
-                        "additionalProperties": false,
-                        "properties": {
-                            "name": {
-                                "type": "string",
-                                "minLength": 1
-                            },
-                            "namespace": {
-                                "type": "string",
-                                "minLength": 1
-                            }
-                        }
-                    }
                 }
             }
         },

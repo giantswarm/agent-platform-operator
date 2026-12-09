@@ -14,23 +14,25 @@ import (
 	"github.com/giantswarm/agent-platform-operator/internal/controller"
 )
 
-func serviceAccountBindingCases(t *testing.T, c *cluster) {
-	t.Run("a ServiceAccount binding grants its ClusterRole in the organization namespace and nowhere else", func(t *testing.T) {
+func additionalRoleBindingCases(t *testing.T, c *cluster) {
+	t.Run("an additional RoleBinding grants its ClusterRole to the subjects of all its entries in the organization namespace and nowhere else", func(t *testing.T) {
 		org := c.organization(t, "bindings")
 		ns := c.readyNamespace(t, org)
 
 		rb := &rbacv1.RoleBinding{}
 		require.NoError(t, c.admin.Get(t.Context(), client.ObjectKey{Namespace: ns.Name, Name: bindingClusterRole}, rb))
 		assert.Equal(t, rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindClusterRole, Name: bindingClusterRole}, rb.RoleRef)
-		assert.Equal(t, []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: bindingSA, Namespace: bindingNS}}, rb.Subjects)
-		assert.Equal(t, controller.ScopeServiceAccountBinding, rb.Labels[controller.ObjectLabel])
+		assert.Equal(t, boundSubjects, rb.Subjects)
+		assert.Equal(t, controller.ScopeAdditionalRoleBinding, rb.Labels[controller.ObjectLabel])
 
 		assert.True(t, c.canGetSecret(t, ns.Name), "the ServiceAccount cannot read Secrets in its organization namespace %s", ns.Name)
 		assert.False(t, c.canGetSecret(t, platformNS), "the ServiceAccount reads Secrets in the platform namespace %s", platformNS)
 		assert.False(t, c.canGetSecret(t, bindingNS), "the ServiceAccount reads Secrets in its own namespace %s", bindingNS)
+		assert.True(t, c.canGetSecretAs(t, "system:serviceaccount:"+bindingNS+":"+bindingSecondSA,
+			[]string{"system:serviceaccounts", "system:serviceaccounts:" + bindingNS}, ns.Name), "the second ServiceAccount of the ClusterRole cannot read Secrets in %s", ns.Name)
 	})
 
-	t.Run("a changed ServiceAccount binding is restored", func(t *testing.T) {
+	t.Run("an additional RoleBinding with changed subjects gets the configured subjects back", func(t *testing.T) {
 		org := c.organization(t, "bindings-drift")
 		ns := c.readyNamespace(t, org)
 		rb := &rbacv1.RoleBinding{}
@@ -41,16 +43,16 @@ func serviceAccountBindingCases(t *testing.T, c *cluster) {
 		require.EventuallyWithT(t, func(ct *assert.CollectT) {
 			got := &rbacv1.RoleBinding{}
 			if assert.NoError(ct, c.admin.Get(t.Context(), client.ObjectKey{Namespace: ns.Name, Name: bindingClusterRole}, got)) {
-				assert.Equal(ct, []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: bindingSA, Namespace: bindingNS}}, got.Subjects)
+				assert.Equal(ct, boundSubjects, got.Subjects)
 			}
 		}, timeout, tick)
 	})
 
-	t.Run("a ServiceAccount binding of a ClusterRole no longer configured is deleted", func(t *testing.T) {
+	t.Run("an additional RoleBinding of a ClusterRole no longer configured is deleted", func(t *testing.T) {
 		org := c.organization(t, "bindings-gone")
 		ns := c.readyNamespace(t, org)
 		stale := &rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: "removed-secret-reader", Namespace: ns.Name, Labels: map[string]string{controller.ObjectLabel: controller.ScopeServiceAccountBinding}},
+			ObjectMeta: metav1.ObjectMeta{Name: "removed-secret-reader", Namespace: ns.Name, Labels: map[string]string{controller.ObjectLabel: controller.ScopeAdditionalRoleBinding}},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindClusterRole, Name: "removed-secret-reader"},
 			Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "removed", Namespace: bindingNS}},
 		}
@@ -67,6 +69,13 @@ func serviceAccountBindingCases(t *testing.T, c *cluster) {
 		require.NoError(t, c.admin.Get(t.Context(), client.ObjectKeyFromObject(other), &rbacv1.RoleBinding{}))
 		require.NoError(t, c.admin.Get(t.Context(), client.ObjectKey{Namespace: ns.Name, Name: bindingClusterRole}, &rbacv1.RoleBinding{}))
 	})
+}
+
+// boundSubjects are the subjects of bindingClusterRole's RoleBinding: both
+// ServiceAccounts configured for it, in the configured order.
+var boundSubjects = []rbacv1.Subject{
+	{Kind: rbacv1.ServiceAccountKind, Name: bindingSA, Namespace: bindingNS},
+	{Kind: rbacv1.ServiceAccountKind, Name: bindingSecondSA, Namespace: bindingNS},
 }
 
 // canGetSecret asks the API server's authorizer whether the bound

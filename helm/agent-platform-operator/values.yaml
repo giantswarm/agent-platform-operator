@@ -64,16 +64,17 @@ agentChart:
 # `flux.helmReleaseServiceAccount`. Empty keeps none.
 helmReleaseServiceAccount: kagent-flux
 
-# -- ClusterRoles bound to a ServiceAccount of another namespace in every
-# organization namespace and public namespace, such as Substrate's credential
-# providers' Secret
-# readers, which read the Secret an actor's credential names there. Each
-# ClusterRole is bound by a RoleBinding named after it (listed once, not the
-# Helm or Flux binding's name), and the operator gets `bind` on it; a
-# ClusterRole removed from the list loses its bindings. The agent-platform
-# chart's admission policy holds which ServiceAccounts the operator binds
-# there.
-serviceAccountBindings: []  # @schema item: object; itemProperties: {"clusterRole": {"type": "string", "minLength": 1}, "serviceAccount": {"type": "object", "additionalProperties": false, "required": ["namespace", "name"], "properties": {"namespace": {"type": "string", "minLength": 1}, "name": {"type": "string", "minLength": 1}}}}; itemRequired: [clusterRole, serviceAccount]
+# -- ClusterRoles bound to ServiceAccounts of another namespace in every
+# organization namespace and public namespace, as Capsule's Tenant
+# `additionalRoleBindings`: `{clusterRoleName, subjects}`, the subjects RBAC
+# subjects of kind ServiceAccount. Substrate's credential providers' Secret
+# readers read the Secret an actor's credential names there this way. Each
+# ClusterRole is bound by one RoleBinding named after it (not the Helm or Flux
+# binding's name) that holds the subjects of all its entries, and the operator
+# gets `bind` on it; a ClusterRole removed from the list loses its bindings.
+# The agent-platform chart's admission policy holds which ServiceAccounts the
+# operator binds there.
+additionalRoleBindings: []  # @schema item: object; itemProperties: {"clusterRoleName": {"type": "string", "minLength": 1}, "subjects": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["kind", "namespace", "name"], "properties": {"kind": {"type": "string", "enum": ["ServiceAccount"]}, "namespace": {"type": "string", "minLength": 1}, "name": {"type": "string", "minLength": 1}}}}}; itemRequired: [clusterRoleName, subjects]
 
 publicNamespace:
   # -- The installation's "everyone": RBAC subjects bound to the ClusterRole

@@ -68,7 +68,7 @@ func run() error {
 		leaderElect               bool
 		leaderElectionNamespace   string
 		installationKustomization string
-		serviceAccountBindings    string
+		additionalRoleBindings    string
 		everyoneSubjects          string
 		publicNamespaceHarnesses  string
 	)
@@ -84,7 +84,7 @@ func run() error {
 	flag.DurationVar(&cfg.Chart.MigrationPoll, "agent-chart-migration-poll", controller.DefaultMigrationPoll, "How often an organization whose chart source waits at its major looks for migrate's annotation again")
 	flag.StringVar(&cfg.HelmServiceAccount, "helmrelease-service-account", "kagent-flux", "The ServiceAccount the organization's HelmReleases run as, kept in every organization namespace; empty keeps none")
 	flag.StringVar(&cfg.HelmClusterRole, "helm-cluster-role", "agent-platform-tenant-flux", "ClusterRole bound to --helmrelease-service-account in every organization namespace")
-	flag.StringVar(&serviceAccountBindings, "service-account-bindings", "", `JSON list of {"clusterRole": ..., "serviceAccount": {"namespace": ..., "name": ...}}: each ClusterRole is bound to that ServiceAccount of another namespace in every organization namespace, by a RoleBinding named after the ClusterRole, so it holds the ClusterRole there and nowhere it is not bound (Substrate's credential providers); a ClusterRole removed from the list loses its bindings; empty binds none`)
+	flag.StringVar(&additionalRoleBindings, "additional-role-bindings", "", `JSON list of {"clusterRoleName": ..., "subjects": [{"kind": "ServiceAccount", "namespace": ..., "name": ...}]}, as Capsule's Tenant additionalRoleBindings: each ClusterRole is bound to those ServiceAccounts of another namespace in every organization namespace, by one RoleBinding named after the ClusterRole that holds the subjects of all its entries, so they hold the ClusterRole there and nowhere they are not bound (Substrate's credential providers); a ClusterRole removed from the list loses its bindings; empty binds none`)
 	flag.StringVar(&everyoneSubjects, "everyone-subjects", "", `JSON list of RBAC subjects {"apiGroup": ..., "kind": ..., "name": ..., "namespace": ...}, the installation's "everyone": bound to `+controller.PlatformUserClusterRole+` in every organization's public namespace by the RoleBinding `+controller.EveryoneBinding+`, so every person runs its agents and uses its MCP servers; empty binds none, and the operator deletes its binding`)
 	flag.StringVar(&cfg.SnapshotBucket, "snapshot-bucket", "", "Bucket of the organizations' worker snapshots: status.capabilities.agentPlatform.snapshotPrefix is s3://<bucket>/<uid>; empty leaves it empty")
 	flag.StringVar(&snapshotEndpoint, "snapshot-endpoint", "", "S3 endpoint URL for snapshot cleanup; empty uses the AWS endpoint")
@@ -131,12 +131,12 @@ func run() error {
 	}
 	cfg.NetworkPolicyGVK = gvk
 	cfg.NetworkPolicies = splitList(networkPolicies)
-	if cfg.ServiceAccountBindings, err = controller.ParseServiceAccountBindings(serviceAccountBindings); err != nil {
-		return fmt.Errorf("--service-account-bindings: %w", err)
+	if cfg.AdditionalRoleBindings, err = controller.ParseAdditionalRoleBindings(additionalRoleBindings); err != nil {
+		return fmt.Errorf("--additional-role-bindings: %w", err)
 	}
-	for _, b := range cfg.ServiceAccountBindings {
-		if b.ClusterRole == cfg.HelmServiceAccount || b.ClusterRole == controller.FluxRoleBinding {
-			return fmt.Errorf("--service-account-bindings: the RoleBinding of ClusterRole %q would take the name of the operator's Helm or Flux binding", b.ClusterRole)
+	for _, b := range cfg.AdditionalRoleBindings {
+		if b.ClusterRoleName == cfg.HelmServiceAccount || b.ClusterRoleName == controller.FluxRoleBinding {
+			return fmt.Errorf("--additional-role-bindings: the RoleBinding of ClusterRole %q would take the name of the operator's Helm or Flux binding", b.ClusterRoleName)
 		}
 	}
 	if cfg.Everyone, err = controller.ParseSubjects(everyoneSubjects); err != nil {
