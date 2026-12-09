@@ -21,12 +21,13 @@ import (
 
 // This file keeps the agent chart's OCIRepository in the platform namespace
 // (Config.PlatformNamespace, kagent), as in every organization namespace and
-// in the platform public namespace. agent-manager creates a namespace's
-// chart source as the caller with the namespace's first agent, but a
-// platform editor (agent-platform:editor) may only read OCIRepositories
-// (giantswarm/agent-platform#1267), so without this one the first agent in
-// the platform namespace needs somebody with broader rights, whom
-// agent-manager's platform-editor gate refuses (giantswarm/agent-manager#611).
+// in the platform public namespace. The reason is Kubernetes RBAC:
+// agent-manager creates a namespace's chart source as the caller with the
+// namespace's first agent, but a platform editor (agent-platform:editor) may
+// only read OCIRepositories (giantswarm/agent-platform#1267), so a non-admin
+// editor cannot create the first one in the platform namespace; and
+// agent-manager removes the source with the namespace's last agent unless the
+// operator's label marks it as kept.
 //
 // A chart source of that name that exists already, created by agent-manager
 // with the namespace's first agent (labelled app.kubernetes.io/managed-by:
@@ -40,7 +41,8 @@ import (
 // (its ObjectLabel), with the last agent neither.
 //
 // The reconciler has one work item, reconciled at the start and every
-// SyncPeriod; a cause of not Ready looks again sooner. Its state goes to the
+// SyncPeriod; a cause of not Ready looks again sooner, except NameTaken,
+// which needs a person and is looked at again at SyncPeriod. Its state goes to the
 // log and to Events regarding the Namespace (in the namespace default, as
 // for every cluster-scoped object): one at each change, and one at each
 // reconcile while it is not Ready.
@@ -135,7 +137,9 @@ func (r *PlatformNamespaceReconciler) keepChartSource(ctx context.Context) error
 		return &notReadyError{reason: reasonChartSourceRefused, requeueAfter: DefaultPublicNamespacePoll,
 			message: fmt.Sprintf("the API server refused the agent chart's OCIRepository %s/%s: %v", ns, r.Config.Chart.Name(), err)}
 	}
-	if nr != nil && nr.requeueAfter <= 0 {
+	if nr != nil && nr.requeueAfter <= 0 && (nr.reason != reasonNameTaken || r.SyncPeriod <= 0) {
+		// NameTaken lasts until a person moves the other writer's source:
+		// Reconcile looks again at SyncPeriod.
 		nr.requeueAfter = DefaultPublicNamespacePoll
 	}
 	return err

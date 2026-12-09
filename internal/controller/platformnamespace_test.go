@@ -24,6 +24,9 @@ import (
 // the reconciler is seen to take it from Config.PlatformNamespace.
 const platformNS = "platform-components"
 
+// v3Line is a configured range of chart major 3.
+const v3Line = ">=3.0.0 <4.0.0"
+
 // platformSource is an OCIRepository named after the chart in platformNS.
 func platformSource(labels map[string]string, spec map[string]any) *unstructured.Unstructured {
 	u := chartCopy(labels, spec)
@@ -124,34 +127,87 @@ func TestPlatformNamespaceAdoptsTheChartSource(t *testing.T) {
 	}
 }
 
-// An adopted source on a lower major than the configured range keeps its
-// ref until agent-manager migrate marks the namespace's releases ready, as
-// an organization's does: the labels and the url are taken over at once.
-func TestPlatformNamespaceAdoptionWaitsForMigrateAcrossAMajor(t *testing.T) {
-	v2 := map[string]any{fieldSemver: v2Line}
-	existing := platformSource(map[string]string{managedByLabel: agentManager}, chartSpec(map[string]any{fieldURL: "oci://old.example.com/agent", fieldRef: v2}))
+// platformRelease is a HelmRelease in platformNS on the chart source.
+func platformRelease() *unstructured.Unstructured {
 	hr := chartRelease(triageRelease, chart.Name())
 	hr.SetNamespace(platformNS)
-	r, c, _ := platformReconciler(t, existing, hr)
-	r.Config.Chart.Semver = ">=3.0.0 <4.0.0"
+	return hr
+}
+
+// agentManagerSource is agent-manager's chart source in platformNS on ref
+// (and another registry), as migrate leaves it.
+func agentManagerSource(rng string) *unstructured.Unstructured {
+	return platformSource(map[string]string{managedByLabel: agentManager},
+		chartSpec(map[string]any{fieldURL: "oci://old.example.com/agent", fieldRef: map[string]any{fieldSemver: rng}}))
+}
+
+// agent-manager's migrate moves the platform namespace's chart source across
+// a major itself and writes no ready mark there, so the operator never moves
+// its spec.ref across a major, in either direction, and waits for no mark:
+// a source on a lower major (migrate has not run the hop yet; a ready mark
+// there changes nothing) or on a higher one (migrate ran the hop before the
+// operator's configuration caught up) keeps its ref, with a HelmRelease on
+// it. The labels and the url are taken over at once, and the state is
+// reported (ChartSourceHeld, naming migrate).
+func TestPlatformNamespaceLeavesTheMajorToMigrate(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		have, want string
+		objects    []client.Object
+	}{
+		{name: "source on a lower major", have: v2Line, want: v3Line},
+		{name: "source on a lower major, a ready mark there", have: v2Line, want: v3Line, objects: []client.Object{
+			func() client.Object { cm := migrateReport("3", triageRelease); cm.Namespace = platformNS; return cm }(),
+		}},
+		{name: "source on a higher major", have: v3Line, want: chartRange},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, c, writes := platformReconciler(t, append(tc.objects, agentManagerSource(tc.have), platformRelease())...)
+			r.Config.Chart.Semver = tc.want
+
+			res, err := r.Reconcile(t.Context(), reconcile.Request{})
+			require.NoError(t, err, "a held source is not a failure to retry")
+			assert.Equal(t, DefaultMigrationPoll, res.RequeueAfter)
+			assert.Equal(t, 1, *writes, "the labels and url only")
+
+			got := getPlatformSource(t, c)
+			assert.Equal(t, ownLabels(ScopeNamespace), got.GetLabels())
+			ref, _, _ := unstructured.NestedMap(got.Object, "spec", fieldRef)
+			assert.Equal(t, map[string]any{fieldSemver: tc.have}, ref, "the ref stays on its major")
+			url, _, _ := unstructured.NestedString(got.Object, "spec", fieldURL)
+			assert.Equal(t, chart.URL, url)
+
+			event := <-r.Recorder.(*events.FakeRecorder).Events
+			assert.Contains(t, event, "Warning "+reasonChartSourceHeld)
+			assert.Contains(t, event, "migrate moves the platform namespace's chart source across a chart major")
+
+			*writes = 0
+			_, err = r.Reconcile(t.Context(), reconcile.Request{})
+			require.NoError(t, err)
+			assert.Zero(t, *writes, "the held ref was written again")
+		})
+	}
+}
+
+// Within the configured major the platform namespace's source follows the
+// configured range at once, with a HelmRelease on it and no mark.
+func TestPlatformNamespaceMovesTheRangeWithinAMajor(t *testing.T) {
+	r, c, _ := platformReconciler(t, agentManagerSource("2.6.x"), platformRelease())
 
 	res, err := r.Reconcile(t.Context(), reconcile.Request{})
-	require.NoError(t, err, "a held source is not a failure to retry")
-	assert.Equal(t, DefaultMigrationPoll, res.RequeueAfter)
+	require.NoError(t, err)
+	assert.Equal(t, 10*time.Minute, res.RequeueAfter)
 
 	got := getPlatformSource(t, c)
+	assert.Equal(t, chartSpec(nil), got.Object["spec"])
 	assert.Equal(t, ownLabels(ScopeNamespace), got.GetLabels())
-	ref, _, _ := unstructured.NestedMap(got.Object, "spec", fieldRef)
-	assert.Equal(t, v2, ref, "the ref stays on the old major")
-	url, _, _ := unstructured.NestedString(got.Object, "spec", fieldURL)
-	assert.Equal(t, chart.URL, url)
 }
 
 // A source of that name another writer keeps is left as it is: one Flux
 // applies from git (the operator's write would flap with Flux's, and the
 // file's removal would prune it), another manager's, or another scope of the
 // operator's own. The reconcile is not a failure to retry; it looks again
-// after the poll.
+// at the sync period, since only a person can change that.
 func TestPlatformNamespaceLeavesAnotherWritersChartSource(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -170,7 +226,7 @@ func TestPlatformNamespaceLeavesAnotherWritersChartSource(t *testing.T) {
 
 			res, err := r.Reconcile(t.Context(), reconcile.Request{})
 			require.NoError(t, err)
-			assert.Equal(t, DefaultPublicNamespacePoll, res.RequeueAfter)
+			assert.Equal(t, 10*time.Minute, res.RequeueAfter, "NameTaken needs a person: looked at again at the sync period")
 			assert.Zero(t, *writes)
 			got := getPlatformSource(t, c)
 			assert.Equal(t, tc.labels, got.GetLabels())
@@ -202,4 +258,20 @@ func TestPlatformNamespaceRefusedWrite(t *testing.T) {
 	assert.Equal(t, DefaultPublicNamespacePoll, res.RequeueAfter)
 
 	assert.Contains(t, <-r.Recorder.(*events.FakeRecorder).Events, "Warning "+reasonChartSourceRefused)
+}
+
+// A missing platform namespace source is not created on the configured
+// major while releases there deployed from a lower major render from it,
+// and no mark is waited for: it is reported, migrate's to resolve.
+func TestPlatformNamespaceDoesNotRecreateTheSourceAcrossAMajor(t *testing.T) {
+	cm := migrateReport("3", triageRelease)
+	cm.Namespace = platformNS
+	r, _, writes := platformReconciler(t, deployed(platformRelease(), "2.7.1"), cm)
+	r.Config.Chart.Semver = v3Line
+
+	res, err := r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	assert.Equal(t, DefaultMigrationPoll, res.RequeueAfter)
+	assert.Zero(t, *writes)
+	assert.Contains(t, <-r.Recorder.(*events.FakeRecorder).Events, "Warning "+reasonChartSourceHeld)
 }

@@ -225,11 +225,21 @@ func (r *OrganizationReconciler) ensureChartSource(ctx context.Context, ns strin
 // (labelled app.kubernetes.io/managed-by: agent-manager, or by an older
 // release with no such label) and no other writer's (adoptable): the
 // operator's labels are set and the derived fields brought to the
-// configuration, with the same wait for migrate across a major. The object
-// stays the same, so the HelmReleases whose chartRef names it keep
-// resolving. One another writer keeps is left as it is: a cause of not
-// Ready (NameTaken). For the platform namespace, where agent-manager created
-// the chart source with the first agent before the operator kept it.
+// configuration. The object stays the same, so the HelmReleases whose
+// chartRef names it keep resolving. One another writer keeps is left as it
+// is: a cause of not Ready (NameTaken). For the platform namespace, where
+// agent-manager created the chart source with the first agent before the
+// operator kept it.
+//
+// Across a chart major it differs from ensureChartSource: agent-manager's
+// migrate treats the platform namespace as a managed namespace, moves its
+// source across the major itself and writes no ready mark there. So
+// spec.ref is moved within the configured major only, never up or down
+// across one, and nothing waits for migrate's mark; a source on another
+// major keeps its ref (labels, url and interval still follow) and is
+// reported (reason ChartSourceHeld) until migrate or the configuration
+// brings the two to one major. A missing source is not created while
+// releases there deployed from a lower major render from it.
 func (r *OrganizationReconciler) adoptChartSource(ctx context.Context, ns string) error {
 	return r.keepChartSource(ctx, ns, true)
 }
@@ -276,6 +286,18 @@ func (r *OrganizationReconciler) keepChartSource(ctx context.Context, ns string,
 		if invalid != nil {
 			return invalid
 		}
+		if adopt {
+			// The platform namespace: migrate moves its source across a
+			// major and marks no report there, so nothing waits for a mark.
+			_, using, served, err := r.waitingReleases(ctx, ns, want.GetName(), target, true)
+			if err != nil {
+				return err
+			}
+			if served && len(using) > 0 {
+				return chartMajorLeftToMigrate(ns, want.GetName(), nil, target, using, poll)
+			}
+			return r.create(ctx, want, kind)
+		}
 		// A recreated source: releases deployed from a lower major still
 		// wait for migrate's mark, as a move of the source would.
 		ready, why, err := r.migrationReady(ctx, ns, want.GetName(), target, true)
@@ -315,6 +337,14 @@ func (r *OrganizationReconciler) keepChartSource(ctx context.Context, ns string,
 		have, _ := spec[fieldRef].(map[string]any)
 		switch {
 		case invalid != nil:
+		case adopt:
+			// The platform namespace: never across a major, either way.
+			if !onMajor(have, target) {
+				if have == nil {
+					have = map[string]any{}
+				}
+				held = chartMajorLeftToMigrate(ns, want.GetName(), have, target, nil, poll)
+			}
 		case crossesMajor(have, target):
 			ready, why, err := r.migrationReady(ctx, ns, want.GetName(), target, false)
 			if err != nil {
