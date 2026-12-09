@@ -655,7 +655,7 @@
         },
         "syncPeriod": {
             "type": "string",
-            "description": "How often every organization, and the platform public namespace, is reconciled without a change. A change to an organization, its namespace, its objects there, a copied network policy, a curated object or a ModelConfig in its namespace reconciles it at once."
+            "description": "How often every organization, the platform public namespace and the platform namespace are reconciled without a change. A change to an organization, its namespace, its objects there, a copied network policy, a curated object or a ModelConfig in its namespace reconciles it at once."
         }
     }
 }

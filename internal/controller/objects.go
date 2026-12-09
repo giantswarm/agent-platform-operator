@@ -109,7 +109,7 @@ func (r *OrganizationReconciler) create(ctx context.Context, obj client.Object, 
 	case err != nil:
 		return fmt.Errorf("create %s %s/%s: %w", kind, obj.GetNamespace(), obj.GetName(), err)
 	}
-	logf.FromContext(ctx).Info("organization object created", "namespace", obj.GetNamespace(), "kind", kind, "name", obj.GetName())
+	logf.FromContext(ctx).Info("object created", "namespace", obj.GetNamespace(), "kind", kind, "name", obj.GetName())
 	return nil
 }
 
@@ -156,7 +156,7 @@ func (r *OrganizationReconciler) ensureScoped(ctx context.Context, ns, scope str
 		err = r.Client.Create(ctx, obj, client.FieldOwner(fieldManager))
 		switch {
 		case err == nil:
-			logf.FromContext(ctx).Info("organization object created", "namespace", ns, "kind", kind, "name", obj.GetName())
+			logf.FromContext(ctx).Info("object created", "namespace", ns, "kind", kind, "name", obj.GetName())
 			return nil
 		case !apierrors.IsAlreadyExists(err):
 			return fmt.Errorf("create %s %s/%s: %w", kind, ns, obj.GetName(), err)
@@ -239,7 +239,7 @@ func (r *OrganizationReconciler) ensureChartSource(ctx context.Context, ns strin
 // major keeps its ref (labels, url and interval still follow) and is
 // reported (reason ChartSourceHeld) until migrate or the configuration
 // brings the two to one major. A missing source is not created while
-// releases there deployed from a lower major render from it.
+// releases there deployed from any other major render from it.
 func (r *OrganizationReconciler) adoptChartSource(ctx context.Context, ns string) error {
 	return r.syncChartSource(ctx, ns, chartSourceAdopt)
 }
@@ -394,10 +394,10 @@ func (r *OrganizationReconciler) syncChartSource(ctx context.Context, ns string,
 	if existing.GetResourceVersion() == before {
 		// The API server stored nothing: a field its CRD prunes or a value
 		// it normalises differs from what the operator derives. Not a change.
-		logf.FromContext(ctx).V(1).Info("organization chart source written, nothing stored", "namespace", ns, "kind", kind, "name", want.GetName())
+		logf.FromContext(ctx).V(1).Info("chart source written, nothing stored", "namespace", ns, "kind", kind, "name", want.GetName())
 		return held
 	}
-	logf.FromContext(ctx).Info("organization chart source updated", "namespace", ns, "kind", kind, "name", want.GetName(),
+	logf.FromContext(ctx).Info("chart source updated", "namespace", ns, "kind", kind, "name", want.GetName(),
 		"from", from, "to", wantSpec, "adopted", adopting)
 	return held
 }
@@ -478,7 +478,7 @@ func (r *OrganizationReconciler) ensureServiceAccount(ctx context.Context, ns, n
 		}
 		err = r.Client.Create(ctx, sa, client.FieldOwner(fieldManager))
 		if err == nil {
-			logf.FromContext(ctx).Info("organization object created", "namespace", ns, "kind", "ServiceAccount", "name", name)
+			logf.FromContext(ctx).Info("object created", "namespace", ns, "kind", "ServiceAccount", "name", name)
 			return nil
 		}
 		if !apierrors.IsAlreadyExists(err) {
