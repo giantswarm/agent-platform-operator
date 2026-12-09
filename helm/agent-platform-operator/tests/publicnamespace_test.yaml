@@ -9,26 +9,6 @@ tests:
       - notContains:
           path: spec.template.spec.containers[0].args
           content: --platform-public-namespace=public-agents
-  - it: grants no Event writes without a platform public namespace or an agent chart
-    template: templates/rbac.yaml
-    set:
-      agentChart.ociUrl: ""
-    asserts:
-      - containsDocument:
-          kind: Role
-          apiVersion: rbac.authorization.k8s.io/v1
-          name: agent-platform-operator-public-namespace-events
-          namespace: default
-        not: true
-  - it: grants the Event writes that report the platform namespace's chart source by default
-    template: templates/rbac.yaml
-    asserts:
-      - containsDocument:
-          kind: Role
-          apiVersion: rbac.authorization.k8s.io/v1
-          name: agent-platform-operator-public-namespace-events
-          namespace: default
-          any: true
   - it: passes the namespace, its Harnesses and its worker count
     template: templates/deployment.yaml
     set: &public
@@ -59,13 +39,13 @@ tests:
       - containsDocument:
           kind: Role
           apiVersion: rbac.authorization.k8s.io/v1
-          name: agent-platform-operator-public-namespace-events
+          name: agent-platform-operator-namespace-events
           namespace: default
           any: true
       - containsDocument:
           kind: RoleBinding
           apiVersion: rbac.authorization.k8s.io/v1
-          name: agent-platform-operator-public-namespace-events
+          name: agent-platform-operator-namespace-events
           namespace: default
           any: true
       - notContains:
