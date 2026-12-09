@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -243,25 +244,150 @@ func TestPlatformNamespaceLeavesAnotherWritersChartSource(t *testing.T) {
 	}
 }
 
-// A write the API server refuses (the agent-platform chart's admission
-// policy, before it admits the operator's chart source in the platform
-// namespace) is a state to report and look at again after the poll, not a
-// failure to retry at once.
-func TestPlatformNamespaceRefusedWrite(t *testing.T) {
-	r, _, _ := platformReconciler(t)
-	refusing := fake.NewClientBuilder().WithScheme(gateScheme(t)).WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platformNS}}).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
-				return apierrors.NewForbidden(schema.GroupResource{Group: "source.toolkit.fluxcd.io", Resource: "ocirepositories"}, obj.GetName(), assert.AnError)
-			},
-		}).Build()
-	r.Client, r.APIReader = refusing, refusing
+// With the sync period off, NameTaken is looked at again after the poll, not
+// never.
+func TestPlatformNamespaceNameTakenWithoutASyncPeriod(t *testing.T) {
+	r, _, _ := platformReconciler(t, platformSource(map[string]string{managedByLabel: "Helm"}, oldSpec()))
+	r.SyncPeriod = 0
 
 	res, err := r.Reconcile(t.Context(), reconcile.Request{})
 	require.NoError(t, err)
 	assert.Equal(t, DefaultPublicNamespacePoll, res.RequeueAfter)
+	assert.Contains(t, <-r.Recorder.(*events.FakeRecorder).Events, "Warning "+reasonNameTaken)
+}
 
-	assert.Contains(t, <-r.Recorder.(*events.FakeRecorder).Events, "Warning "+reasonChartSourceRefused)
+// A write the API server refuses (the agent-platform chart's admission
+// policy, before it admits the operator's chart source in the platform
+// namespace) is a state to report and look at again after the poll, not a
+// failure to retry at once: a Create of a missing source, and an Update that
+// adopts agent-manager's.
+func TestPlatformNamespaceRefusedWrite(t *testing.T) {
+	forbidden := func(name string) error {
+		return apierrors.NewForbidden(schema.GroupResource{Group: "source.toolkit.fluxcd.io", Resource: "ocirepositories"}, name, assert.AnError)
+	}
+	for _, tc := range []struct {
+		name    string
+		objects []client.Object
+		refuse  interceptor.Funcs
+	}{
+		{name: "create", refuse: interceptor.Funcs{
+			Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+				return forbidden(obj.GetName())
+			},
+		}},
+		{name: "update on adoption", objects: []client.Object{agentManagerSource(chartRange)}, refuse: interceptor.Funcs{
+			Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
+				return forbidden(obj.GetName())
+			},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _, _ := platformReconciler(t)
+			objects := append(tc.objects, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platformNS}})
+			refusing := fake.NewClientBuilder().WithScheme(gateScheme(t)).WithObjects(objects...).WithInterceptorFuncs(tc.refuse).Build()
+			r.Client, r.APIReader = refusing, refusing
+
+			res, err := r.Reconcile(t.Context(), reconcile.Request{})
+			require.NoError(t, err)
+			assert.Equal(t, DefaultPublicNamespacePoll, res.RequeueAfter)
+			assert.Contains(t, <-r.Recorder.(*events.FakeRecorder).Events, "Warning "+reasonChartSourceRefused)
+			assert.Equal(t, map[string]float64{reasonChartSourceRefused: 0}, platformState(t))
+		})
+	}
+}
+
+// A platform namespace that does not exist (an installation without kagent)
+// or is terminating gets no chart source; it is looked at again after the
+// poll. A missing one has no Namespace to regard with an Event.
+func TestPlatformNamespaceMissingOrTerminating(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ns     *corev1.Namespace
+		reason string
+		event  bool
+	}{
+		{name: "missing", reason: reasonNamespaceMissing},
+		{name: "terminating", ns: &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platformNS}, Status: corev1.NamespaceStatus{Phase: corev1.NamespaceTerminating}},
+			reason: reasonNamespaceTerminating, event: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _, _ := platformReconciler(t)
+			b := fake.NewClientBuilder().WithScheme(gateScheme(t))
+			if tc.ns != nil {
+				b = b.WithObjects(tc.ns)
+			}
+			c := b.Build()
+			r.Client, r.APIReader = c, c
+
+			res, err := r.Reconcile(t.Context(), reconcile.Request{})
+			require.NoError(t, err)
+			assert.Equal(t, DefaultPublicNamespacePoll, res.RequeueAfter)
+			got := platformSource(nil, nil)
+			assert.True(t, apierrors.IsNotFound(c.Get(t.Context(), client.ObjectKeyFromObject(got), got)), "a chart source was written")
+			assert.Equal(t, map[string]float64{tc.reason: 0}, platformState(t))
+
+			recorded := r.Recorder.(*events.FakeRecorder).Events
+			if tc.event {
+				assert.Contains(t, <-recorded, "Warning "+tc.reason)
+			}
+			assert.Empty(t, recorded)
+		})
+	}
+}
+
+// platformState is the series of agent_platform_operator_platform_namespace_ready
+// for platformNS: reason to value.
+func platformState(t *testing.T) map[string]float64 {
+	t.Helper()
+	families, err := metrics.Registry.Gather()
+	require.NoError(t, err)
+	got := map[string]float64{}
+	for _, f := range families {
+		if f.GetName() != "agent_platform_operator_platform_namespace_ready" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			labels := map[string]string{}
+			for _, l := range m.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			if labels[fieldNamespace] == platformNS {
+				got[labels["reason"]] = m.GetGauge().GetValue()
+			}
+		}
+	}
+	return got
+}
+
+// The metric carries the chart source's state, one series per namespace: 1
+// with reason Reconciled while it is kept, 0 with the reason while it is
+// not. An Event is recorded at a change only, not at each reconcile while a
+// state lasts.
+func TestPlatformNamespaceReportsItsState(t *testing.T) {
+	r, c, _ := platformReconciler(t)
+	recorded := r.Recorder.(*events.FakeRecorder).Events
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{reasonReconciled: 1}, platformState(t))
+	assert.Contains(t, <-recorded, "Normal "+reasonReconciled)
+
+	// The configuration moves a major: the source is held.
+	r.Config.Chart.Semver = v3Line
+	require.NoError(t, c.Create(t.Context(), platformRelease()))
+	for range 3 {
+		_, err = r.Reconcile(t.Context(), reconcile.Request{})
+		require.NoError(t, err)
+	}
+	assert.Equal(t, map[string]float64{reasonChartSourceHeld: 0}, platformState(t))
+	assert.Contains(t, <-recorded, "Warning "+reasonChartSourceHeld)
+	assert.Empty(t, recorded, "a lasting state recorded an Event at each reconcile")
+
+	r.Config.Chart.Semver = chartRange
+	_, err = r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{reasonReconciled: 1}, platformState(t))
+	assert.Contains(t, <-recorded, "Normal "+reasonReconciled)
 }
 
 // A missing platform namespace source is not created on the configured

@@ -217,7 +217,7 @@ func (r *OrganizationReconciler) ensureScoped(ctx context.Context, ns, scope str
 // the same mark. A configured range of no or several majors creates and
 // moves nothing (reason ChartRangeInvalid).
 func (r *OrganizationReconciler) ensureChartSource(ctx context.Context, ns string) error {
-	return r.keepChartSource(ctx, ns, false)
+	return r.syncChartSource(ctx, ns, chartSourceKeep)
 }
 
 // adoptChartSource is ensureChartSource that also adopts, in place, a chart
@@ -241,8 +241,21 @@ func (r *OrganizationReconciler) ensureChartSource(ctx context.Context, ns strin
 // brings the two to one major. A missing source is not created while
 // releases there deployed from a lower major render from it.
 func (r *OrganizationReconciler) adoptChartSource(ctx context.Context, ns string) error {
-	return r.keepChartSource(ctx, ns, true)
+	return r.syncChartSource(ctx, ns, chartSourceAdopt)
 }
+
+// chartSourceMode is how syncChartSource keeps a namespace's chart source.
+type chartSourceMode int
+
+const (
+	// chartSourceKeep keeps only a source the operator wrote, and moves
+	// it across a major once migrate's mark allows (ensureChartSource): an
+	// organization namespace and the platform public namespace.
+	chartSourceKeep chartSourceMode = iota
+	// chartSourceAdopt also adopts agent-manager's source and leaves a move
+	// across a major to migrate (adoptChartSource): the platform namespace.
+	chartSourceAdopt
+)
 
 // agentManager is agent-manager's app.kubernetes.io/managed-by value.
 const agentManager = "agent-manager"
@@ -270,7 +283,8 @@ func adoptable(obj client.Object) string {
 	return ""
 }
 
-func (r *OrganizationReconciler) keepChartSource(ctx context.Context, ns string, adopt bool) error {
+// syncChartSource is ensureChartSource or adoptChartSource, by mode.
+func (r *OrganizationReconciler) syncChartSource(ctx context.Context, ns string, mode chartSourceMode) error {
 	want := r.Config.Chart.object(ns)
 	wantLabels := stamp(want, ns, ScopeNamespace, "")
 	kind := want.GetKind()
@@ -286,7 +300,7 @@ func (r *OrganizationReconciler) keepChartSource(ctx context.Context, ns string,
 		if invalid != nil {
 			return invalid
 		}
-		if adopt {
+		if mode == chartSourceAdopt {
 			// The platform namespace: migrate moves its source across a
 			// major and marks no report there, so nothing waits for a mark.
 			// Releases deployed from any other major, lower or higher, hold
@@ -315,7 +329,7 @@ func (r *OrganizationReconciler) keepChartSource(ctx context.Context, ns string,
 	}
 	adopting := false
 	if existing.GetLabels()[ObjectLabel] != ScopeNamespace {
-		if !adopt {
+		if mode != chartSourceAdopt {
 			logf.FromContext(ctx).V(1).Info("leaving an object the reconciler did not write", "namespace", ns, "kind", kind, "name", want.GetName())
 			return nil
 		}
@@ -339,7 +353,7 @@ func (r *OrganizationReconciler) keepChartSource(ctx context.Context, ns string,
 		have, _ := spec[fieldRef].(map[string]any)
 		switch {
 		case invalid != nil:
-		case adopt:
+		case mode == chartSourceAdopt:
 			// The platform namespace: never across a major, either way.
 			if !onMajor(have, target) {
 				if have == nil {

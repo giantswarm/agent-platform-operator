@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -15,6 +16,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	ctrlsource "sigs.k8s.io/controller-runtime/pkg/source"
 )
@@ -42,10 +44,12 @@ import (
 //
 // The reconciler has one work item, reconciled at the start and every
 // SyncPeriod; a cause of not Ready looks again sooner, except NameTaken,
-// which needs a person and is looked at again at SyncPeriod. Its state goes to the
-// log and to Events regarding the Namespace (in the namespace default, as
-// for every cluster-scoped object): one at each change, and one at each
-// reconcile while it is not Ready.
+// which needs a person and is looked at again at SyncPeriod. There is no
+// watch on the OCIRepository: a deleted source returns at the next
+// reconcile, at SyncPeriod while Ready. Its state goes to the metric
+// agent_platform_operator_platform_namespace_ready, which carries a lasting
+// state, to the log, and to Events regarding the Namespace (in the namespace
+// default, as for every cluster-scoped object) at each change only.
 
 const (
 	// platformNamespaceController names the controller, which its reconcile
@@ -54,6 +58,17 @@ const (
 
 	reasonChartSourceRefused = "ChartSourceRefused"
 )
+
+// platformNamespaceReady is the state of the platform namespace's chart
+// source.
+var platformNamespaceReady = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+	Name: "agent_platform_operator_platform_namespace_ready",
+	Help: "1 while agent-platform-operator keeps the agent chart's OCIRepository in the platform namespace, 0 while it cannot; reason is why (Reconciled when 1).",
+}, []string{fieldNamespace, "reason"})
+
+func init() {
+	metrics.Registry.MustRegister(platformNamespaceReady)
+}
 
 // PlatformNamespaceReconciler keeps the agent chart's OCIRepository in the
 // platform namespace.
@@ -91,7 +106,7 @@ func (r *PlatformNamespaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *PlatformNamespaceReconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
 	ns, reconcileErr := r.namespace(ctx)
 	if reconcileErr == nil {
-		reconcileErr = r.keepChartSource(ctx)
+		reconcileErr = r.chartSource(ctx)
 	}
 	ready, err := readyCondition(reconcileErr, 0)
 	r.report(ctx, ns, ready)
@@ -123,15 +138,14 @@ func (r *PlatformNamespaceReconciler) namespace(ctx context.Context) (*corev1.Na
 	return ns, nil
 }
 
-// keepChartSource keeps the chart source in the platform namespace,
-// adopting the one there. A write the API server refuses is a cause of not
-// Ready that is looked at again after the poll: the agent-platform chart's
-// admission policy admits it from the release that names the platform
-// namespace's chart source.
-func (r *PlatformNamespaceReconciler) keepChartSource(ctx context.Context) error {
-	keeper := &OrganizationReconciler{Client: r.Client, APIReader: r.APIReader, Config: r.Config}
+// chartSource keeps the chart source in the platform namespace, adopting
+// the one there. A write the API server refuses is a cause of not Ready that
+// is looked at again after the poll: the agent-platform chart's admission
+// policy admits it from the release that names the platform namespace's
+// chart source.
+func (r *PlatformNamespaceReconciler) chartSource(ctx context.Context) error {
 	ns := r.Config.PlatformNamespace
-	err := keeper.adoptChartSource(ctx, ns)
+	err := r.organizationCode().adoptChartSource(ctx, ns)
 	var nr *notReadyError
 	if err != nil && !errors.As(err, &nr) && apierrors.IsForbidden(err) {
 		return &notReadyError{reason: reasonChartSourceRefused, requeueAfter: DefaultPublicNamespacePoll,
@@ -145,17 +159,32 @@ func (r *PlatformNamespaceReconciler) keepChartSource(ctx context.Context) error
 	return err
 }
 
-// report records cond in the log when it is not the state reported last,
-// and in an Event regarding ns (none while the namespace does not exist) when
-// it is not the state reported last, and again at each reconcile while it is
-// not Ready.
+// organizationCode runs the organization namespaces' chart source code with
+// this reconciler's clients and configuration, as PublicNamespaceReconciler
+// runs their copy code.
+func (r *PlatformNamespaceReconciler) organizationCode() *OrganizationReconciler {
+	return &OrganizationReconciler{Client: r.Client, APIReader: r.APIReader, Config: r.Config}
+}
+
+// report records cond, the chart source's state: in the metric at once,
+// which carries a state that lasts; and in the log and in an Event regarding
+// ns (none while the namespace does not exist) only when it is not the state
+// reported last. A held or refused source lasts until a person or migrate
+// acts, so an Event at each reconcile would repeat one Warning a minute.
 func (r *PlatformNamespaceReconciler) report(ctx context.Context, ns *corev1.Namespace, cond metav1.Condition) {
+	name := r.Config.PlatformNamespace
 	ready := cond.Status == metav1.ConditionTrue
+	value := 0.0
+	if ready {
+		value = 1
+	}
+	platformNamespaceReady.DeletePartialMatch(prometheus.Labels{fieldNamespace: name})
+	platformNamespaceReady.WithLabelValues(name, cond.Reason).Set(value)
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	last := r.reported
-	changed := last == nil || last.Status != cond.Status || last.Reason != cond.Reason || last.Message != cond.Message
-	if !changed && ready {
+	if last != nil && last.Status == cond.Status && last.Reason == cond.Reason && last.Message == cond.Message {
 		return
 	}
 	r.reported = &cond
@@ -164,11 +193,9 @@ func (r *PlatformNamespaceReconciler) report(ctx context.Context, ns *corev1.Nam
 		eventType = corev1.EventTypeWarning
 	}
 	if note == "" {
-		note = fmt.Sprintf("the agent chart's OCIRepository %s/%s is kept", r.Config.PlatformNamespace, r.Config.Chart.Name())
+		note = fmt.Sprintf("the agent chart's OCIRepository %s/%s is kept", name, r.Config.Chart.Name())
 	}
-	if changed {
-		logf.FromContext(ctx).Info("platform namespace chart source state", "namespace", r.Config.PlatformNamespace, "ready", cond.Status, "reason", cond.Reason, "message", note)
-	}
+	logf.FromContext(ctx).Info("platform namespace chart source state", "namespace", name, "ready", cond.Status, "reason", cond.Reason, "message", note)
 	if ns == nil || r.Recorder == nil {
 		return
 	}
