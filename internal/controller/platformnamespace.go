@@ -114,7 +114,12 @@ func (r *PlatformNamespaceReconciler) Reconcile(ctx context.Context, _ reconcile
 		return reconcile.Result{}, err
 	}
 	after := r.SyncPeriod
-	if a := requeueAfter(reconcileErr); a > 0 && (after <= 0 || a < after) {
+	if after <= 0 {
+		// No sync period: there is no watch on the source, so a Ready one
+		// would never be looked at again.
+		after = DefaultPublicNamespacePoll
+	}
+	if a := requeueAfter(reconcileErr); a > 0 && a < after {
 		after = a
 	}
 	return reconcile.Result{RequeueAfter: after}, nil
@@ -151,9 +156,9 @@ func (r *PlatformNamespaceReconciler) chartSource(ctx context.Context) error {
 		return &notReadyError{reason: reasonChartSourceRefused, requeueAfter: DefaultPublicNamespacePoll,
 			message: fmt.Sprintf("the API server refused the agent chart's OCIRepository %s/%s: %v", ns, r.Config.Chart.Name(), err)}
 	}
-	if nr != nil && nr.requeueAfter <= 0 && (nr.reason != reasonNameTaken || r.SyncPeriod <= 0) {
+	if nr != nil && nr.requeueAfter <= 0 && nr.reason != reasonNameTaken {
 		// NameTaken lasts until a person moves the other writer's source:
-		// Reconcile looks again at SyncPeriod.
+		// Reconcile looks again at SyncPeriod (the poll without one).
 		nr.requeueAfter = DefaultPublicNamespacePoll
 	}
 	return err

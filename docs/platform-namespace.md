@@ -49,14 +49,16 @@ major, up or down, and waits for no mark.
 - A source with no semver range (a tag or digest pin) keeps its ref.
 
 Migrate moves only a source that exists and carries a semver range, so the
-last two need a person: recreate the source on the releases' major, or set
-a semver range.
+last two need a person first: recreate the source on the releases' major
+and then run migrate for the hop (or wait for the configuration to reach
+that major), or set a semver range, which migrate does not do either.
 
 ## When the operator reconciles
 
-At its start and every `--sync-period`. A cause of not Ready is looked at
-again after a minute (`ChartSourceHeld` after `agentChart.migrationPoll`),
-except `NameTaken`, which needs a person. There is no watch on the
+At its start and every `--sync-period` (every minute with `--sync-period=0`).
+A cause of not Ready is looked at again after a minute (`ChartSourceHeld`
+after `agentChart.migrationPoll`), except `NameTaken`, which needs a person
+and is looked at again at the sync period. There is no watch on the
 OCIRepository: a deleted source returns at the next sync period.
 
 ## State
@@ -69,7 +71,8 @@ OCIRepository: a deleted source returns at the next sync period.
 - **Events** regarding the Namespace (in the namespace `default`, as for
   every cluster-scoped object), one at each change of the state only: a
   held or refused source lasts until a person or migrate acts, and the
-  metric carries it meanwhile.
+  metric carries it meanwhile. The last state is kept in memory, so each
+  operator start or leader change records the current state once more.
 
 `ChartSourceRefused` is a write the API server refuses: the agent-platform
 chart's `agent-platform-organization-operator-scope` policy, until it admits

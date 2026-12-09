@@ -165,6 +165,7 @@ func TestPlatformNamespaceLeavesTheMajorToMigrate(t *testing.T) {
 		}},
 		{name: "source on a higher major", have: v3Line, want: chartRange},
 		{name: "source on a range across majors", have: ">=2.6.0 <4.0.0", want: v3Line},
+		{name: "source on the configured major and beyond the probed majors", have: beyondProbedRange, want: lastProbedLine},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, c, writes := platformReconciler(t, append(tc.objects, agentManagerSource(tc.have), platformRelease())...)
@@ -256,6 +257,23 @@ func TestPlatformNamespaceNameTakenWithoutASyncPeriod(t *testing.T) {
 	assert.Contains(t, <-r.Recorder.(*events.FakeRecorder).Events, "Warning "+reasonNameTaken)
 }
 
+// Without a sync period a Ready source is looked at again after the poll:
+// there is no watch on it, so a deleted source would never return.
+func TestPlatformNamespaceReadyWithoutASyncPeriod(t *testing.T) {
+	r, c, _ := platformReconciler(t)
+	r.SyncPeriod = 0
+
+	res, err := r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	assert.Equal(t, DefaultPublicNamespacePoll, res.RequeueAfter)
+
+	require.NoError(t, c.Delete(t.Context(), getPlatformSource(t, c)))
+	res, err = r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	assert.Equal(t, DefaultPublicNamespacePoll, res.RequeueAfter)
+	getPlatformSource(t, c)
+}
+
 // A write the API server refuses (the agent-platform chart's admission
 // policy, before it admits the operator's chart source in the platform
 // namespace) is a state to report and look at again after the poll, not a
@@ -308,6 +326,10 @@ func TestPlatformNamespaceMissingOrTerminating(t *testing.T) {
 	}{
 		{name: "missing", reason: reasonNamespaceMissing},
 		{name: "terminating", ns: &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platformNS}, Status: corev1.NamespaceStatus{Phase: corev1.NamespaceTerminating}},
+			reason: reasonNamespaceTerminating, event: true},
+		{name: "deleted, not terminating yet", ns: &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name: platformNS, DeletionTimestamp: &metav1.Time{Time: time.Now()}, Finalizers: []string{"kubernetes"},
+		}, Status: corev1.NamespaceStatus{Phase: corev1.NamespaceActive}},
 			reason: reasonNamespaceTerminating, event: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -460,4 +482,26 @@ func TestPlatformNamespaceHoldsASourceWithoutARange(t *testing.T) {
 			assert.NotContains(t, event, `range ""`)
 		})
 	}
+}
+
+// A state whose message changes under the same reason (another release
+// joins those a missing source is held for) records a new Event.
+func TestPlatformNamespaceReportsAChangedMessage(t *testing.T) {
+	r, c, _ := platformReconciler(t, deployed(platformRelease(), "2.7.1"))
+	r.Config.Chart.Semver = v3Line
+	recorded := r.Recorder.(*events.FakeRecorder).Events
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	assert.Contains(t, <-recorded, "Warning "+reasonChartSourceHeld)
+
+	other := deployed(chartRelease("other", chart.Name()), "2.7.1")
+	other.SetNamespace(platformNS)
+	require.NoError(t, c.Create(t.Context(), other))
+	_, err = r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	require.Len(t, recorded, 1, "no Event for the changed message")
+	event := <-recorded
+	assert.Contains(t, event, "Warning "+reasonChartSourceHeld)
+	assert.Contains(t, event, "[other "+triageRelease+"]")
 }

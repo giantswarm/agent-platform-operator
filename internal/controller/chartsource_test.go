@@ -22,17 +22,20 @@ import (
 )
 
 const (
-	noReport      = "no migrate run has written its report"
-	v2Line        = "2.x"
-	chartNS       = "agents-payments-abcde"
-	chartRange    = "2.7.x"
-	chartInterval = "30m"
-	fieldProvider = "provider"
-	fieldTimeout  = "timeout"
-	providerValue = "generic"
-	fieldInsecure = "insecure"
-	noteLabel     = "example.com/note"
-	noteValue     = "kept"
+	noReport   = "no migrate run has written its report"
+	v2Line     = "2.x"
+	chartNS    = "agents-payments-abcde"
+	chartRange = "2.7.x"
+	// beyondProbedRange names major 99 only and admits every major above.
+	beyondProbedRange = ">=99.5.0"
+	lastProbedLine    = ">=99.0.0 <100.0.0"
+	chartInterval     = "30m"
+	fieldProvider     = "provider"
+	fieldTimeout      = "timeout"
+	providerValue     = "generic"
+	fieldInsecure     = "insecure"
+	noteLabel         = "example.com/note"
+	noteValue         = "kept"
 )
 
 // chart is the operator's configured agent chart source: what the platform
@@ -389,16 +392,16 @@ func TestRangeMajors(t *testing.T) {
 // agent-manager's migrate and the agent-platform chart refuse it, never read
 // as the majors below 100 it shows.
 func TestTargetMajorRefusesRangesPastMajor99(t *testing.T) {
-	for _, rng := range []string{">=100.0.0 <102.0.0", "100.x", ">=99.5.0", "^2.0.0 || 150.0.0"} {
+	for _, rng := range []string{">=100.0.0 <102.0.0", "100.x", beyondProbedRange, "^2.0.0 || 150.0.0"} {
 		_, nr := ChartSource{Semver: rng}.targetMajor("org-a")
 		require.NotNil(t, nr, rng)
 		assert.Equal(t, reasonChartRangeInvalid, nr.reason, rng)
 	}
-	for _, rng := range []string{">=100.0.0 <102.0.0", ">=99.5.0"} {
+	for _, rng := range []string{">=100.0.0 <102.0.0", beyondProbedRange} {
 		_, nr := ChartSource{Semver: rng}.targetMajor("org-a")
 		assert.Contains(t, nr.message, "chart major of 100 or more", rng)
 	}
-	got, nr := ChartSource{Semver: ">=99.0.0 <100.0.0"}.targetMajor("org-a")
+	got, nr := ChartSource{Semver: lastProbedLine}.targetMajor("org-a")
 	require.Nil(t, nr)
 	assert.Equal(t, uint64(99), got)
 }
