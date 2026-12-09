@@ -10,7 +10,7 @@ require (
 	github.com/giantswarm/organization-operator v1.6.5-0.20261204084741-0bc8135f9b8d
 	github.com/prometheus/client_golang v1.25.0
 	github.com/stretchr/testify v1.12.1
-	google.golang.org/grpc v1.85.0
+	google.golang.org/grpc v1.85.1
 	google.golang.org/protobuf v1.36.12
 	k8s.io/api v0.37.4
 	k8s.io/apimachinery v0.37.4
