@@ -27,6 +27,9 @@ const platformNS = "platform-components"
 // v3Line is a configured range of chart major 3.
 const v3Line = ">=3.0.0 <4.0.0"
 
+// refTag is the OCIRepository spec.ref field that pins a tag.
+const refTag = "tag"
+
 // platformSource is an OCIRepository named after the chart in platformNS.
 func platformSource(labels map[string]string, spec map[string]any) *unstructured.Unstructured {
 	u := chartCopy(labels, spec)
@@ -160,6 +163,7 @@ func TestPlatformNamespaceLeavesTheMajorToMigrate(t *testing.T) {
 			func() client.Object { cm := migrateReport("3", triageRelease); cm.Namespace = platformNS; return cm }(),
 		}},
 		{name: "source on a higher major", have: v3Line, want: chartRange},
+		{name: "source on a range across majors", have: ">=2.6.0 <4.0.0", want: v3Line},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, c, writes := platformReconciler(t, append(tc.objects, agentManagerSource(tc.have), platformRelease())...)
@@ -261,17 +265,73 @@ func TestPlatformNamespaceRefusedWrite(t *testing.T) {
 }
 
 // A missing platform namespace source is not created on the configured
-// major while releases there deployed from a lower major render from it,
-// and no mark is waited for: it is reported, migrate's to resolve.
+// major while releases there deployed from another major, lower or higher,
+// render from it, and no mark is waited for. Migrate skips a release whose
+// source is missing, so the report says a person has to recreate it.
 func TestPlatformNamespaceDoesNotRecreateTheSourceAcrossAMajor(t *testing.T) {
-	cm := migrateReport("3", triageRelease)
-	cm.Namespace = platformNS
-	r, _, writes := platformReconciler(t, deployed(platformRelease(), "2.7.1"), cm)
-	r.Config.Chart.Semver = v3Line
+	for _, tc := range []struct {
+		name, deployedFrom, want, major string
+	}{
+		{name: "releases deployed from a lower major", deployedFrom: "2.7.1", want: v3Line, major: "2.x"},
+		{name: "releases deployed from a higher major", deployedFrom: "3.1.0", want: chartRange, major: "3.x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cm := migrateReport("3", triageRelease)
+			cm.Namespace = platformNS
+			r, _, writes := platformReconciler(t, deployed(platformRelease(), tc.deployedFrom), cm)
+			r.Config.Chart.Semver = tc.want
 
-	res, err := r.Reconcile(t.Context(), reconcile.Request{})
+			res, err := r.Reconcile(t.Context(), reconcile.Request{})
+			require.NoError(t, err)
+			assert.Equal(t, DefaultMigrationPoll, res.RequeueAfter)
+			assert.Zero(t, *writes)
+			event := <-r.Recorder.(*events.FakeRecorder).Events
+			assert.Contains(t, event, "Warning "+reasonChartSourceHeld)
+			assert.Contains(t, event, "deployed from chart "+tc.major)
+			assert.Contains(t, event, "a person has to act: recreate the source")
+		})
+	}
+}
+
+// Within the configured major a missing platform namespace source is
+// created, with releases deployed from that major on it.
+func TestPlatformNamespaceRecreatesTheSourceWithinAMajor(t *testing.T) {
+	r, c, _ := platformReconciler(t, deployed(platformRelease(), "2.7.1"))
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{})
 	require.NoError(t, err)
-	assert.Equal(t, DefaultMigrationPoll, res.RequeueAfter)
-	assert.Zero(t, *writes)
-	assert.Contains(t, <-r.Recorder.(*events.FakeRecorder).Events, "Warning "+reasonChartSourceHeld)
+	got := getPlatformSource(t, c)
+	ref, _, _ := unstructured.NestedMap(got.Object, "spec", fieldRef)
+	assert.Equal(t, map[string]any{fieldSemver: chartRange}, ref)
+}
+
+// A source with no semver range (pinned by tag or digest, or no spec.ref)
+// keeps its ref; migrate does not move it either, so the report asks a
+// person to set a range and does not point at migrate.
+func TestPlatformNamespaceHoldsASourceWithoutARange(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ref  map[string]any
+	}{
+		{name: "pinned by tag", ref: map[string]any{refTag: "2.7.1"}},
+		{name: "pinned by digest", ref: map[string]any{"digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := platformSource(map[string]string{managedByLabel: agentManager}, chartSpec(map[string]any{fieldRef: tc.ref}))
+			r, c, _ := platformReconciler(t, src, platformRelease())
+
+			res, err := r.Reconcile(t.Context(), reconcile.Request{})
+			require.NoError(t, err)
+			assert.Equal(t, DefaultMigrationPoll, res.RequeueAfter)
+			ref, _, _ := unstructured.NestedMap(getPlatformSource(t, c).Object, "spec", fieldRef)
+			assert.Equal(t, tc.ref, ref, "the pinned ref stays")
+
+			event := <-r.Recorder.(*events.FakeRecorder).Events
+			assert.Contains(t, event, "Warning "+reasonChartSourceHeld)
+			assert.Contains(t, event, "carries no semver range")
+			assert.Contains(t, event, "set spec.ref.semver to a range")
+			assert.NotContains(t, event, "run migrate")
+			assert.NotContains(t, event, `range ""`)
+		})
+	}
 }

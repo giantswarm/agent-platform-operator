@@ -289,12 +289,14 @@ func (r *OrganizationReconciler) keepChartSource(ctx context.Context, ns string,
 		if adopt {
 			// The platform namespace: migrate moves its source across a
 			// major and marks no report there, so nothing waits for a mark.
-			_, using, served, err := r.waitingReleases(ctx, ns, want.GetName(), target, true)
+			// Releases deployed from any other major, lower or higher, hold
+			// the create: never across a major, either way.
+			rels, using, served, err := r.waitingReleases(ctx, ns, want.GetName(), target, true, true)
 			if err != nil {
 				return err
 			}
 			if served && len(using) > 0 {
-				return chartMajorLeftToMigrate(ns, want.GetName(), nil, target, using, poll)
+				return chartMajorLeftToMigrate(ns, want.GetName(), nil, target, using, deployedMajors(rels, using), poll)
 			}
 			return r.create(ctx, want, kind)
 		}
@@ -343,7 +345,7 @@ func (r *OrganizationReconciler) keepChartSource(ctx context.Context, ns string,
 				if have == nil {
 					have = map[string]any{}
 				}
-				held = chartMajorLeftToMigrate(ns, want.GetName(), have, target, nil, poll)
+				held = chartMajorLeftToMigrate(ns, want.GetName(), have, target, nil, nil, poll)
 			}
 		case crossesMajor(have, target):
 			ready, why, err := r.migrationReady(ctx, ns, want.GetName(), target, false)
