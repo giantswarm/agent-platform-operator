@@ -22,7 +22,12 @@ With platformPublicNamespace.name the same rules write, in that namespace
 (public-agents), the copies of the Harnesses, of the WorkerPool with its
 ServiceAccount and of the network policies, and the agent chart's
 OCIRepository; the operator records Events regarding that Namespace, in the
-namespace default only (its own Role there). The agent-platform chart's
+namespace default only (its own Role there).
+
+With agentChart.ociUrl the operator also keeps the agent chart's
+OCIRepository in platformNamespace (kagent), adopting the one agent-manager
+created there with the first agent, and records Events regarding that
+Namespace in the namespace default. The agent-platform chart's
 admission policies hold which of these writes they admit there.
 
 In commit mode (commitMode.sourceRef.name) the operator also creates, updates
@@ -231,15 +236,16 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "name" . }}
     namespace: {{ .Release.Namespace }}
-{{- if .Values.platformPublicNamespace.name }}
+{{- if or .Values.platformPublicNamespace.name .Values.agentChart.ociUrl }}
 ---
-# The Events regarding the platform public namespace, which report its state.
+# The Events regarding the platform public namespace and the platform
+# namespace (the agent chart's OCIRepository there), which report their state.
 # A cluster-scoped object's Events are in the namespace default, so the
 # operator writes Events there and in no other namespace.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ include "name" . }}-public-namespace-events
+  name: {{ include "name" . }}-namespace-events
   namespace: default
   labels:
     {{- include "labels.common" . | nindent 4 }}
@@ -251,14 +257,14 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ include "name" . }}-public-namespace-events
+  name: {{ include "name" . }}-namespace-events
   namespace: default
   labels:
     {{- include "labels.common" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ include "name" . }}-public-namespace-events
+  name: {{ include "name" . }}-namespace-events
 subjects:
   - kind: ServiceAccount
     name: {{ include "name" . }}

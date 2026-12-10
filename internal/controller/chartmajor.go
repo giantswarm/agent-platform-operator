@@ -151,22 +151,11 @@ func deployedMajor(hr unstructured.Unstructured) (uint64, bool) {
 // For a missing source (recreated) only releases whose deployed chart is of a
 // lower major count: within a major nothing waits. why says what holds it.
 func (r *OrganizationReconciler) migrationReady(ctx context.Context, ns, name string, major uint64, creating bool) (ready bool, why string, err error) {
-	reader := r.APIReader
-	if reader == nil {
-		reader = r.Client
-	}
-	rels, served, err := r.releasesOn(ctx, reader, ns, name)
+	reader := r.reader()
+	rels, using, served, err := r.waitingReleases(ctx, ns, name, major, creating, false)
 	if err != nil {
 		return false, "", err
 	}
-	var using []string
-	for _, hr := range rels {
-		if m, ok := deployedMajor(hr); creating && (!ok || m >= major) {
-			continue
-		}
-		using = append(using, hr.GetName())
-	}
-	slices.Sort(using)
 	if served && len(using) == 0 {
 		return true, "", nil
 	}
@@ -235,6 +224,90 @@ func (r *OrganizationReconciler) migrationReady(ctx context.Context, ns, name st
 		why = fmt.Sprintf("%s; HelmReleases on it: %v", why, using)
 	}
 	return false, why, nil
+}
+
+// reader reads the HelmReleases and migrate's report: APIReader, else Client.
+func (r *OrganizationReconciler) reader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
+}
+
+// waitingReleases are the HelmReleases of ns on the chart source name
+// (rels), and the names of those a move to major waits for (using, sorted):
+// every one, or for a missing source (creating) only those whose deployed
+// chart is of another major: a lower one, or with anyMajor (the platform
+// namespace) a higher one too. A release with no deployed chart version does
+// not wait for a missing source. served is releasesOn's.
+func (r *OrganizationReconciler) waitingReleases(ctx context.Context, ns, name string, major uint64, creating, anyMajor bool) (rels []unstructured.Unstructured, using []string, served bool, err error) {
+	rels, served, err = r.releasesOn(ctx, r.reader(), ns, name)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	for _, hr := range rels {
+		if creating {
+			m, ok := deployedMajor(hr)
+			if !ok || m == major || (!anyMajor && m > major) {
+				continue
+			}
+		}
+		using = append(using, hr.GetName())
+	}
+	slices.Sort(using)
+	return rels, using, served, nil
+}
+
+// deployedMajors are the chart majors the releases of rels named in using
+// were deployed from, sorted.
+func deployedMajors(rels []unstructured.Unstructured, using []string) []uint64 {
+	var majors []uint64
+	for _, hr := range rels {
+		if m, ok := deployedMajor(hr); ok && slices.Contains(using, hr.GetName()) && !slices.Contains(majors, m) {
+			majors = append(majors, m)
+		}
+	}
+	slices.Sort(majors)
+	return majors
+}
+
+// onMajor reports whether ref's range admits exactly the release major major.
+func onMajor(ref map[string]any, major uint64) bool {
+	rng, _ := ref[fieldSemver].(string)
+	have := rangeMajors(rng)
+	return len(have) == 1 && have[0] == major && !beyondProbes(rng)
+}
+
+// chartMajorLeftToMigrate is the cause of Ready=False while the platform
+// namespace's chart source is on another chart major than the configured
+// one (or, missing, while releases there deployed from another major render
+// from it, from majors deployedFrom): agent-manager's migrate moves the
+// platform namespace's chart source across a major itself and marks no
+// report there, so the operator never moves it across one, up or down, and
+// waits for no mark. Migrate moves only a source that exists and carries a
+// semver range; a missing one or one without a range needs a person, and
+// the message says so. It looks again after poll.
+func chartMajorLeftToMigrate(ns, name string, have map[string]any, major uint64, using []string, deployedFrom []uint64, poll time.Duration) *notReadyError {
+	const runMigrate = "run migrate for the hop (kubectl create job --from=cronjob/<release>-agent-manager-migrate)"
+	var msg string
+	rng, _ := have[fieldSemver].(string)
+	switch {
+	case have == nil:
+		var from []string
+		for _, m := range deployedFrom {
+			from = append(from, fmt.Sprintf("%d.x", m))
+		}
+		msg = fmt.Sprintf("is missing, and the operator does not create it on the configured chart %d.x while HelmReleases deployed from chart %s render from it (%v). "+
+			"Migrate skips a release whose source is missing, so a person has to act: recreate the source on a range of the major those releases were deployed from, then %s or wait for the operator's configuration to reach that major",
+			major, strings.Join(from, ", "), using, runMigrate)
+	case rng == "":
+		msg = fmt.Sprintf("carries no semver range (it is pinned by tag or digest, or has no spec.ref), so the operator leaves its spec.ref as it is (labels, url and interval still follow). "+
+			"Migrate does not move such a source either, so a person has to act: set spec.ref.semver to a range, on the configured chart %d.x once its HelmReleases are on %d.x values", major, major)
+	default:
+		msg = fmt.Sprintf("is on the range %q, not on the configured chart %d.x, so the operator leaves its spec.ref as it is (labels, url and interval still follow): "+
+			"agent-manager's migrate moves the platform namespace's chart source across a chart major, not the operator; %s, or wait for the operator's configuration to reach the source's major", rng, major, runMigrate)
+	}
+	return &notReadyError{reason: reasonChartSourceHeld, requeueAfter: poll, message: fmt.Sprintf("the agent chart source %s/%s %s", ns, name, msg)}
 }
 
 // versionLiteral is a version a range names (2, 2.6, 2.6.1, v3.0.0-rc.1).

@@ -109,7 +109,7 @@ func (r *OrganizationReconciler) create(ctx context.Context, obj client.Object, 
 	case err != nil:
 		return fmt.Errorf("create %s %s/%s: %w", kind, obj.GetNamespace(), obj.GetName(), err)
 	}
-	logf.FromContext(ctx).Info("organization object created", "namespace", obj.GetNamespace(), "kind", kind, "name", obj.GetName())
+	logf.FromContext(ctx).Info("object created", "namespace", obj.GetNamespace(), "kind", kind, "name", obj.GetName())
 	return nil
 }
 
@@ -156,7 +156,7 @@ func (r *OrganizationReconciler) ensureScoped(ctx context.Context, ns, scope str
 		err = r.Client.Create(ctx, obj, client.FieldOwner(fieldManager))
 		switch {
 		case err == nil:
-			logf.FromContext(ctx).Info("organization object created", "namespace", ns, "kind", kind, "name", obj.GetName())
+			logf.FromContext(ctx).Info("object created", "namespace", ns, "kind", kind, "name", obj.GetName())
 			return nil
 		case !apierrors.IsAlreadyExists(err):
 			return fmt.Errorf("create %s %s/%s: %w", kind, ns, obj.GetName(), err)
@@ -217,6 +217,74 @@ func (r *OrganizationReconciler) ensureScoped(ctx context.Context, ns, scope str
 // the same mark. A configured range of no or several majors creates and
 // moves nothing (reason ChartRangeInvalid).
 func (r *OrganizationReconciler) ensureChartSource(ctx context.Context, ns string) error {
+	return r.syncChartSource(ctx, ns, chartSourceKeep)
+}
+
+// adoptChartSource is ensureChartSource that also adopts, in place, a chart
+// source of that name the operator did not write while it is agent-manager's
+// (labelled app.kubernetes.io/managed-by: agent-manager, or by an older
+// release with no such label) and no other writer's (adoptable): the
+// operator's labels are set and the derived fields brought to the
+// configuration. The object stays the same, so the HelmReleases whose
+// chartRef names it keep resolving. One another writer keeps is left as it
+// is: a cause of not Ready (NameTaken). For the platform namespace, where
+// agent-manager created the chart source with the first agent before the
+// operator kept it.
+//
+// Across a chart major it differs from ensureChartSource: agent-manager's
+// migrate treats the platform namespace as a managed namespace, moves its
+// source across the major itself and writes no ready mark there. So
+// spec.ref is moved within the configured major only, never up or down
+// across one, and nothing waits for migrate's mark; a source on another
+// major keeps its ref (labels, url and interval still follow) and is
+// reported (reason ChartSourceHeld) until migrate or the configuration
+// brings the two to one major. A missing source is not created while
+// releases there deployed from any other major render from it.
+func (r *OrganizationReconciler) adoptChartSource(ctx context.Context, ns string) error {
+	return r.syncChartSource(ctx, ns, chartSourceAdopt)
+}
+
+// chartSourceMode is how syncChartSource keeps a namespace's chart source.
+type chartSourceMode int
+
+const (
+	// chartSourceKeep keeps only a source the operator wrote, and moves
+	// it across a major once migrate's mark allows (ensureChartSource): an
+	// organization namespace and the platform public namespace.
+	chartSourceKeep chartSourceMode = iota
+	// chartSourceAdopt also adopts agent-manager's source and leaves a move
+	// across a major to migrate (adoptChartSource): the platform namespace.
+	chartSourceAdopt
+)
+
+// agentManager is agent-manager's app.kubernetes.io/managed-by value.
+const agentManager = "agent-manager"
+
+// fluxOwnerLabels mark an object a Flux Kustomization or HelmRelease applies.
+var fluxOwnerLabels = []string{"kustomize.toolkit.fluxcd.io/name", "helm.toolkit.fluxcd.io/name"}
+
+// adoptable is why the chart source obj cannot be adopted (adoptChartSource),
+// empty when it can: it carries the operator's ObjectLabel of another scope,
+// another manager's managed-by, or a Flux owner's label (Flux would write it
+// back and prune it with its file).
+func adoptable(obj client.Object) string {
+	labels := obj.GetLabels()
+	if scope, ok := labels[ObjectLabel]; ok {
+		return fmt.Sprintf("it carries %s=%s", ObjectLabel, scope)
+	}
+	if by := labels[managedByLabel]; by != "" && by != agentManager {
+		return fmt.Sprintf("it carries %s=%s", managedByLabel, by)
+	}
+	for _, l := range fluxOwnerLabels {
+		if owner, ok := labels[l]; ok {
+			return fmt.Sprintf("Flux applies it (%s=%s): change it where Flux applies it from", l, owner)
+		}
+	}
+	return ""
+}
+
+// syncChartSource is ensureChartSource or adoptChartSource, by mode.
+func (r *OrganizationReconciler) syncChartSource(ctx context.Context, ns string, mode chartSourceMode) error {
 	want := r.Config.Chart.object(ns)
 	wantLabels := stamp(want, ns, ScopeNamespace, "")
 	kind := want.GetKind()
@@ -232,6 +300,20 @@ func (r *OrganizationReconciler) ensureChartSource(ctx context.Context, ns strin
 		if invalid != nil {
 			return invalid
 		}
+		if mode == chartSourceAdopt {
+			// The platform namespace: migrate moves its source across a
+			// major and marks no report there, so nothing waits for a mark.
+			// Releases deployed from any other major, lower or higher, hold
+			// the create: never across a major, either way.
+			rels, using, served, err := r.waitingReleases(ctx, ns, want.GetName(), target, true, true)
+			if err != nil {
+				return err
+			}
+			if served && len(using) > 0 {
+				return chartMajorLeftToMigrate(ns, want.GetName(), nil, target, using, deployedMajors(rels, using), poll)
+			}
+			return r.create(ctx, want, kind)
+		}
 		// A recreated source: releases deployed from a lower major still
 		// wait for migrate's mark, as a move of the source would.
 		ready, why, err := r.migrationReady(ctx, ns, want.GetName(), target, true)
@@ -245,9 +327,16 @@ func (r *OrganizationReconciler) ensureChartSource(ctx context.Context, ns strin
 	case err != nil:
 		return fmt.Errorf("get %s %s/%s: %w", kind, ns, want.GetName(), err)
 	}
+	adopting := false
 	if existing.GetLabels()[ObjectLabel] != ScopeNamespace {
-		logf.FromContext(ctx).V(1).Info("leaving an object the reconciler did not write", "namespace", ns, "kind", kind, "name", want.GetName())
-		return nil
+		if mode != chartSourceAdopt {
+			logf.FromContext(ctx).V(1).Info("leaving an object the reconciler did not write", "namespace", ns, "kind", kind, "name", want.GetName())
+			return nil
+		}
+		if why := adoptable(existing); why != "" {
+			return &notReadyError{reason: reasonNameTaken, message: fmt.Sprintf("the %s %s/%s is not the operator's to adopt, so the operator leaves it as it is: %s", kind, ns, want.GetName(), why)}
+		}
+		adopting = true
 	}
 	spec, _ := existing.Object["spec"].(map[string]any)
 	if spec == nil {
@@ -264,6 +353,14 @@ func (r *OrganizationReconciler) ensureChartSource(ctx context.Context, ns strin
 		have, _ := spec[fieldRef].(map[string]any)
 		switch {
 		case invalid != nil:
+		case mode == chartSourceAdopt:
+			// The platform namespace: never across a major, either way.
+			if !onMajor(have, target) {
+				if have == nil {
+					have = map[string]any{}
+				}
+				held = chartMajorLeftToMigrate(ns, want.GetName(), have, target, nil, nil, poll)
+			}
 		case crossesMajor(have, target):
 			ready, why, err := r.migrationReady(ctx, ns, want.GetName(), target, false)
 			if err != nil {
@@ -297,11 +394,11 @@ func (r *OrganizationReconciler) ensureChartSource(ctx context.Context, ns strin
 	if existing.GetResourceVersion() == before {
 		// The API server stored nothing: a field its CRD prunes or a value
 		// it normalises differs from what the operator derives. Not a change.
-		logf.FromContext(ctx).V(1).Info("organization chart source written, nothing stored", "namespace", ns, "kind", kind, "name", want.GetName())
+		logf.FromContext(ctx).V(1).Info("chart source written, nothing stored", "namespace", ns, "kind", kind, "name", want.GetName())
 		return held
 	}
-	logf.FromContext(ctx).Info("organization chart source updated", "namespace", ns, "kind", kind, "name", want.GetName(),
-		"from", from, "to", wantSpec)
+	logf.FromContext(ctx).Info("chart source updated", "namespace", ns, "kind", kind, "name", want.GetName(),
+		"from", from, "to", wantSpec, "adopted", adopting)
 	return held
 }
 
@@ -381,7 +478,7 @@ func (r *OrganizationReconciler) ensureServiceAccount(ctx context.Context, ns, n
 		}
 		err = r.Client.Create(ctx, sa, client.FieldOwner(fieldManager))
 		if err == nil {
-			logf.FromContext(ctx).Info("organization object created", "namespace", ns, "kind", "ServiceAccount", "name", name)
+			logf.FromContext(ctx).Info("object created", "namespace", ns, "kind", "ServiceAccount", "name", name)
 			return nil
 		}
 		if !apierrors.IsAlreadyExists(err) {

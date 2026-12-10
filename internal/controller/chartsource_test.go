@@ -22,14 +22,20 @@ import (
 )
 
 const (
-	noReport      = "no migrate run has written its report"
-	v2Line        = "2.x"
-	chartNS       = "agents-payments-abcde"
-	chartRange    = "2.7.x"
-	chartInterval = "30m"
-	fieldProvider = "provider"
-	fieldTimeout  = "timeout"
-	providerValue = "generic"
+	noReport   = "no migrate run has written its report"
+	v2Line     = "2.x"
+	chartNS    = "agents-payments-abcde"
+	chartRange = "2.7.x"
+	// beyondProbedRange names major 99 only and admits every major above.
+	beyondProbedRange = ">=99.5.0"
+	lastProbedLine    = ">=99.0.0 <100.0.0"
+	chartInterval     = "30m"
+	fieldProvider     = "provider"
+	fieldTimeout      = "timeout"
+	providerValue     = "generic"
+	fieldInsecure     = "insecure"
+	noteLabel         = "example.com/note"
+	noteValue         = "kept"
 )
 
 // chart is the operator's configured agent chart source: what the platform
@@ -70,7 +76,7 @@ func oldSpec() map[string]any {
 		fieldInterval: "10m",
 		fieldURL:      "oci://gsoci.azurecr.io/charts/giantswarm/agent",
 		fieldRef:      map[string]any{fieldSemver: "2.6.x", "semverFilter": "-dev", "tag": "2.6.0"},
-		"insecure":    true,
+		fieldInsecure: true,
 		fieldProvider: providerValue,
 	}
 }
@@ -82,7 +88,7 @@ func oldSpec() map[string]any {
 func TestEnsureChartSource(t *testing.T) {
 	own := ownLabels(ScopeNamespace)
 	defaulted := map[string]any{fieldProvider: providerValue, fieldTimeout: "60s"}
-	withNote := map[string]string{ObjectLabel: ScopeNamespace, managedByLabel: managedByValue, "example.com/note": "kept"}
+	withNote := map[string]string{ObjectLabel: ScopeNamespace, managedByLabel: managedByValue, noteLabel: noteValue}
 	tests := []struct {
 		name     string
 		existing *unstructured.Unstructured
@@ -101,7 +107,7 @@ func TestEnsureChartSource(t *testing.T) {
 		{
 			name:       "an older source moves to the configured url, range and interval, keeping the fields and labels it does not derive",
 			existing:   chartCopy(withNote, oldSpec()),
-			want:       chartSpec(map[string]any{"insecure": true, fieldProvider: providerValue}),
+			want:       chartSpec(map[string]any{fieldInsecure: true, fieldProvider: providerValue}),
 			wantLabels: withNote,
 			writes:     1,
 		},
@@ -122,7 +128,7 @@ func TestEnsureChartSource(t *testing.T) {
 		},
 		{
 			name:       "a missing own label alone is written, the other labels kept",
-			existing:   chartCopy(map[string]string{ObjectLabel: ScopeNamespace, "example.com/note": "kept"}, chartSpec(nil)),
+			existing:   chartCopy(map[string]string{ObjectLabel: ScopeNamespace, noteLabel: noteValue}, chartSpec(nil)),
 			want:       chartSpec(nil),
 			wantLabels: withNote,
 			writes:     1,
@@ -386,16 +392,16 @@ func TestRangeMajors(t *testing.T) {
 // agent-manager's migrate and the agent-platform chart refuse it, never read
 // as the majors below 100 it shows.
 func TestTargetMajorRefusesRangesPastMajor99(t *testing.T) {
-	for _, rng := range []string{">=100.0.0 <102.0.0", "100.x", ">=99.5.0", "^2.0.0 || 150.0.0"} {
+	for _, rng := range []string{">=100.0.0 <102.0.0", "100.x", beyondProbedRange, "^2.0.0 || 150.0.0"} {
 		_, nr := ChartSource{Semver: rng}.targetMajor("org-a")
 		require.NotNil(t, nr, rng)
 		assert.Equal(t, reasonChartRangeInvalid, nr.reason, rng)
 	}
-	for _, rng := range []string{">=100.0.0 <102.0.0", ">=99.5.0"} {
+	for _, rng := range []string{">=100.0.0 <102.0.0", beyondProbedRange} {
 		_, nr := ChartSource{Semver: rng}.targetMajor("org-a")
 		assert.Contains(t, nr.message, "chart major of 100 or more", rng)
 	}
-	got, nr := ChartSource{Semver: ">=99.0.0 <100.0.0"}.targetMajor("org-a")
+	got, nr := ChartSource{Semver: lastProbedLine}.targetMajor("org-a")
 	require.Nil(t, nr)
 	assert.Equal(t, uint64(99), got)
 }

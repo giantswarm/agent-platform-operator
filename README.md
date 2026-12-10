@@ -124,11 +124,15 @@ Any Agent of the organization namespace counts, not only one from git: its creat
 
 A copy follows its source: a change in `platformNamespace`, a move of the default mark, or a change of `spec.capabilities.agentPlatform.harnesses` re-copies it into every organization it concerns. A copy whose source is no longer curated for the organization goes. An edit of a copy is reverted. The copies carry `agent-platform.giantswarm.io/organization-object: curated`, which the admission policy that refuses edits to them selects, and `agent-platform.giantswarm.io/copied-from: <platformNamespace>/<name>`.
 
-The operator labels what it writes with `agent-platform.giantswarm.io/organization-object` and `app.kubernetes.io/managed-by: agent-platform-operator`. It never changes or deletes an object without that label, except what cleanup deletes in a deleted organization's namespace.
+The operator labels what it writes with `agent-platform.giantswarm.io/organization-object` and `app.kubernetes.io/managed-by: agent-platform-operator`. It never changes or deletes an object without that label, except what cleanup deletes in a deleted organization's namespace and the agent chart's OCIRepository it adopts in `platformNamespace` (below).
 
 ## The platform public namespace
 
 With `platformPublicNamespace.name` (`public-agents`; it needs `curated.enabled`), the operator keeps one more target of the curated copies, without an Organization: the namespace of the agents the Agent Platform itself offers to every person, apart from `platformNamespace`. It is not an organization's public namespace (`public-agents-<name>`): no organization owns it and it has no status. The operator keeps there copies of the Harnesses `platformPublicNamespace.harnesses` names (snapshots at `s3://<bucket>/public-agents/<harness>`), of the curated WorkerPool with its ServiceAccount (`platformPublicNamespace.workers.replicas` workers while the namespace holds a ModelConfig and an Agent or a session, else 0) and of the network policies, and the agent chart's OCIRepository. It writes no Agent, AgentTemplate or RemoteMCPServer copy and no binding there, and does not create the namespace. Its state shows as Events regarding the Namespace and as the metric `agent_platform_operator_public_namespace_ready`. [docs/platform-public-namespace.md](docs/platform-public-namespace.md) has the details.
+
+## The platform namespace's chart source
+
+With `agentChart.ociUrl` set, the operator also keeps the agent chart's OCIRepository in `platformNamespace` (`kagent`), as in an organization namespace: a platform editor may only read OCIRepositories, so the first agent there needs the operator's. An existing source agent-manager created is adopted in place; a move across a chart major is left to agent-manager's migrate. Its state shows as Events regarding the Namespace and as the metric `agent_platform_operator_platform_namespace_ready`. [docs/platform-namespace.md](docs/platform-namespace.md) has the details.
 
 <a id="erasure"></a>
 

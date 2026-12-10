@@ -1,0 +1,48 @@
+suite: platform namespace
+templates:
+  - templates/rbac.yaml
+tests:
+  - it: grants no Event writes without a platform public namespace or an agent chart
+    template: templates/rbac.yaml
+    set:
+      agentChart.ociUrl: ""
+    asserts:
+      - containsDocument:
+          kind: Role
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: agent-platform-operator-namespace-events
+          namespace: default
+        not: true
+  - it: grants the Event writes with a platform public namespace and no agent chart
+    template: templates/rbac.yaml
+    set:
+      agentChart.ociUrl: ""
+      platformPublicNamespace.name: platform-public
+    asserts:
+      - containsDocument:
+          kind: Role
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: agent-platform-operator-namespace-events
+          namespace: default
+          any: true
+      - containsDocument:
+          kind: RoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: agent-platform-operator-namespace-events
+          namespace: default
+          any: true
+  - it: grants the Event writes that report the platform namespace's chart source by default
+    template: templates/rbac.yaml
+    asserts:
+      - containsDocument:
+          kind: Role
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: agent-platform-operator-namespace-events
+          namespace: default
+          any: true
+      - containsDocument:
+          kind: RoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: agent-platform-operator-namespace-events
+          namespace: default
+          any: true

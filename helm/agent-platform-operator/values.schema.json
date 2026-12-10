@@ -72,7 +72,7 @@
                 },
                 "ociUrl": {
                     "type": "string",
-                    "description": "OCI URL of the agent chart. The OCIRepository kept in every organization namespace and public namespace is named after its last segment (`agent`); the organization's HelmReleases reference it by that name. Every reconcile resets its url, interval and ref to these values. Empty keeps none."
+                    "description": "OCI URL of the agent chart. The OCIRepository kept in every organization namespace and public namespace, and in `platformNamespace`, is named after its last segment (`agent`); the organization's HelmReleases reference it by that name. Every reconcile resets its url, interval and ref to these values. Empty keeps none."
                 },
                 "semver": {
                     "type": "string",
@@ -418,7 +418,7 @@
         },
         "platformNamespace": {
             "type": "string",
-            "description": "The platform namespace (kagent's) the network policies are copied from."
+            "description": "The platform namespace (kagent's) the network policies are copied from. The operator also keeps the agent chart's OCIRepository there (adopting the one agent-manager created with the first agent), which a platform editor may only read."
         },
         "platformPublicNamespace": {
             "type": "object",
@@ -655,7 +655,7 @@
         },
         "syncPeriod": {
             "type": "string",
-            "description": "How often every organization, and the platform public namespace, is reconciled without a change. A change to an organization, its namespace, its objects there, a copied network policy, a curated object or a ModelConfig in its namespace reconciles it at once."
+            "description": "How often every organization, the platform public namespace and the platform namespace are reconciled without a change. A change to an organization, its namespace, its objects there, a copied network policy, a curated object or a ModelConfig in its namespace reconciles it at once."
         }
     }
 }
