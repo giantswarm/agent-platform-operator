@@ -155,11 +155,26 @@ The operator finds the organization's Flux Kustomization and Flux ServiceAccount
 
 The operator keeps its progress in its conditions: the step is the reason of `AgentPlatformErasing`, and the time of the first deletion of the snapshot prefix is the `lastTransitionTime` of `AgentPlatformSnapshotsErased`, which turns `True` then (to the second, rounded up); the second deletion waits `erasure.snapshotDelay` from it. The prefix it deletes is the one `status.capabilities.agentPlatform.snapshotPrefix` recorded: the `Organization` CRD must hold that field, or the API server drops it.
 
-kagent must authorize cross-creator session deletion for a caller granted `delete` on `sessions.api.kagent.dev` cluster-wide ([giantswarm/kagent-extensions#27](https://github.com/giantswarm/kagent-extensions/issues/27)). Without it, cleanup stops at the Sessions step and reports kagent's error in the condition.
+kagent must authorize cross-creator session deletion for a caller granted `delete` on `sessions.api.kagent.dev` cluster-wide ([giantswarm/kagent-extensions#27](https://github.com/giantswarm/kagent-extensions/issues/27)). Without it kagent answers NotFound for another creator's session, and cleanup stops at the Sessions step and reports kagent's error in the condition.
 
 Existing interface names retain `erasure` for compatibility: Helm values under `erasure`, the finalizer, status fields and the `--snapshot-erase-delay` and `--erasure-poll-interval` flags configure or report organization cleanup.
 
 The operator calls kagent's SessionService (`kagent.api.v1`) and Substrate's ate-api (`substrate.ateapi.v1`) as its own ServiceAccount, with a projected token of each server's audience (`erasure.kagent.audience`, `erasure.substrate.audience`): kagent must admit it as a machine caller with cluster-wide `list` and `delete` on `sessions.api.kagent.dev`, and ate-api must trust the token. It verifies ate-api's serving certificate with `erasure.substrate.caClusterTrustBundle` (the ClusterTrustBundles of a signer, projected into the pod) or `erasure.substrate.caConfigMap`, reading the bundle at each new connection, so a rotated CA is trusted without a restart. It deletes snapshots with the AWS SDK's default credentials: on a management cluster, the IRSA role in `serviceAccount.annotations`. The agent-platform chart renders that role and the kagent grant.
+
+## Sessions of deleted Agents
+
+kagent sets no finalizer on an Agent: when an Agent is deleted, kagent retires its definition and keeps its sessions on their pinned revisions. With `sessionSweep.enabled` (the default) and `erasure.kagent.target`, the operator ends them. Every `sessionSweep.interval` (default 1m), on the elected leader, it lists every creator's sessions through kagent (`ListSessions` with `all_creators`), then the Agents of every namespace (`curated.kagentApiVersion`, from the API server, page by page), and deletes each session whose Agent UID, the `metadata.uid` of the Agent its revision was pinned from, matches no Agent (`DeleteSession` without `force`). An Agent deleted and re-created under the same name gets a new UID, so the old Agent's sessions go and the new one's stay. Forks of a deleted Agent's sessions carry its UID and go too. A session kagent records no Agent UID of is left alone.
+
+A pass deletes at most `sessionSweep.maxDeletesPerPass` (default 100) sessions; the rest wait for the next pass. kagent refuses to delete a session with a running turn (`FailedPrecondition`) or a lifecycle operation in progress (`Aborted`): it is deleted at a later pass. A listing that fails deletes nothing. kagent must allow the operator to delete another creator's session (see "Organization cleanup"); while it does not, it answers NotFound and the same sessions are found again at every pass. The sweep deletes no checkpoint: kagent lists and deletes a checkpoint for its creator only.
+
+Each pass is logged (`session-sweep`), and each delete with the session, the Agent's namespace, name and UID. Metrics:
+
+| Metric | Meaning |
+| --- | --- |
+| `agent_platform_operator_session_sweep_runs_total{result}` | Passes: `success`, or `error` when a listing or a delete failed. |
+| `agent_platform_operator_session_sweep_sessions_found` | Sessions of deleted Agents the last pass found. |
+| `agent_platform_operator_session_sweep_deletes_total{result}` | Deletes: `deleted`, `busy` (retried next pass), `not_found` (gone, or kagent refuses the operator another creator's session) or `failed`. |
+| `agent_platform_operator_session_sweep_last_success_timestamp_seconds` | Unix time of the last successful pass. |
 
 ## Development
 

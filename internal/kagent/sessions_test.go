@@ -9,6 +9,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protowire"
 
+	"github.com/giantswarm/agent-platform-operator/internal/grpcwire"
 	"github.com/giantswarm/agent-platform-operator/internal/grpcwire/grpcwiretest"
 	"github.com/giantswarm/agent-platform-operator/internal/kagent"
 )
@@ -19,6 +20,12 @@ import (
 
 const v1 = "/kagent.api.v1.SessionService/"
 
+// agentUID is the Agent UID of every session the fake lists.
+const agentUID = "8b0c2f4e-uid"
+
+// agentName is the Agent name of every session the fake lists.
+const agentName = "triage"
+
 func bytesField(b []byte, num protowire.Number, v []byte) []byte {
 	b = protowire.AppendTag(b, num, protowire.BytesType)
 	return protowire.AppendBytes(b, v)
@@ -28,12 +35,12 @@ func bytesField(b []byte, num protowire.Number, v []byte) []byte {
 // AgentProvenance{ref = 1 ResourceReference{namespace = 1, name = 2},
 // uid = 2}}.
 func session(id, namespace string) []byte {
-	agent := bytesField(bytesField(nil, 1, reference(namespace)), 2, []byte("8b0c2f4e-uid"))
+	agent := bytesField(bytesField(nil, 1, reference(namespace)), 2, []byte(agentUID))
 	return bytesField(bytesField(nil, 1, []byte(id)), 15, agent)
 }
 
 func reference(namespace string) []byte {
-	return bytesField(bytesField(nil, 1, []byte(namespace)), 2, []byte("triage"))
+	return bytesField(bytesField(nil, 1, []byte(namespace)), 2, []byte(agentName))
 }
 
 // listResponse is a ListSessionsResponse{sessions = 1, page = 2
@@ -167,4 +174,38 @@ func TestDelete(t *testing.T) {
 			assert.Equal(t, bytesField(nil, 1, []byte("11111111-1111-1111-1111-111111111111")), calls[0].Request)
 		})
 	}
+}
+
+func TestListAllReadsEveryCreatorsSessionsWithTheirAgentOnEveryPage(t *testing.T) {
+	gone := bytesField(nil, 1, []byte("d"))
+	srv, conn := grpcwiretest.Start(t, "operator-token", func(c grpcwiretest.Call) ([]byte, error) {
+		if _, _, token := request(t, c.Request); token == "" {
+			return listResponse("page-2", session("a", "agents-acme-x7k2q"), session("b", "agents-other-abcde")), nil
+		}
+		return listResponse("", session("c", "agents-acme-x7k2q"), gone), nil
+	})
+
+	sessions, err := kagent.New(conn).ListAll(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []kagent.Session{
+		{ID: "a", Namespace: "agents-acme-x7k2q", Agent: agentName, AgentUID: agentUID},
+		{ID: "b", Namespace: "agents-other-abcde", Agent: agentName, AgentUID: agentUID},
+		{ID: "c", Namespace: "agents-acme-x7k2q", Agent: agentName, AgentUID: agentUID},
+		{ID: "d"},
+	}, sessions)
+	calls := srv.Calls()
+	require.Len(t, calls, 2)
+	for _, c := range calls {
+		all, _, _ := request(t, c.Request)
+		assert.True(t, all, "the listing is not every creator's")
+	}
+}
+
+func TestListAllStopsAtAControllerThatPagesForever(t *testing.T) {
+	_, conn := grpcwiretest.Start(t, "operator-token", func(grpcwiretest.Call) ([]byte, error) {
+		return listResponse("again"), nil
+	})
+
+	_, err := kagent.New(conn).ListAll(t.Context())
+	require.ErrorIs(t, err, grpcwire.ErrPageLimit)
 }

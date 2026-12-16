@@ -316,16 +316,19 @@ func all(events []event, what string) []event {
 // agent in namespace.
 type fakeSession struct {
 	namespace, agent, creator string
-	deleted                   bool
+	// uid is the Agent UID the revision was pinned from; empty is
+	// "uid-<agent>".
+	uid     string
+	deleted bool
 	// gone: kagent deletes a session asynchronously, so a deleted session is
 	// still listed once.
 	gone bool
 }
 
-// fakeSessions stands in for kagent's SessionService as the erasure needs it,
-// served over gRPC to the operator's client: it deletes any creator's session
-// for the operator. kagent's session service does that only for its control
-// plane today (see kagent.Sessions.Delete).
+// fakeSessions stands in for kagent's SessionService as the erasure and the
+// session sweep need it, served over gRPC to the operator's client: it
+// deletes any creator's session for the operator, as kagent does for a caller
+// it admits to a cluster-wide `delete` on sessions.
 type fakeSessions struct {
 	log  *eventLog
 	mu   sync.Mutex
@@ -352,6 +355,14 @@ func (f *fakeSessions) addOf(namespace, agent, creator, id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.byID[id] = &fakeSession{namespace: namespace, agent: agent, creator: creator}
+}
+
+// addPinned adds a session of the Agent namespace/agent whose revision was
+// pinned from the Agent with UID uid.
+func (f *fakeSessions) addPinned(namespace, agent, uid, creator, id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.byID[id] = &fakeSession{namespace: namespace, agent: agent, uid: uid, creator: creator}
 }
 
 // left are the IDs of the sessions of namespace not deleted.
@@ -437,8 +448,12 @@ func (f *fakeSessions) list() []byte {
 		}
 		// Session{id = 1, agent = 15 AgentProvenance{ref = 1
 		// ResourceReference{namespace = 1, name = 2}, uid = 2}}.
+		uid := s.uid
+		if uid == "" {
+			uid = "uid-" + s.agent
+		}
 		ref := grpcwire.Message(nil).String(1, s.namespace).String(2, s.agent)
-		agent := grpcwire.Message(nil).Message(1, ref).String(2, "uid-"+s.agent)
+		agent := grpcwire.Message(nil).Message(1, ref).String(2, uid)
 		resp = resp.Message(1, grpcwire.Message(nil).String(1, id).Message(15, agent))
 		s.gone = s.deleted
 	}
