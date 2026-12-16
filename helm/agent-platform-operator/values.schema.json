@@ -606,6 +606,25 @@
                 }
             }
         },
+        "sessionSweep": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Delete every creator's sessions whose Agent no longer exists, through `erasure.kagent.target`: a session goes when the Agent UID its revision was pinned from matches no Agent, so an Agent deleted and re-created under the same name does not keep the old one's sessions. kagent keeps a deleted Agent's sessions otherwise. Takes effect with `erasure.kagent.target`, and kagent must admit the operator's cluster-wide `delete` on `sessions.api.kagent.dev` for another creator's session."
+                },
+                "interval": {
+                    "type": "string",
+                    "description": "How often the sweep lists the sessions and the Agents. A session with a running turn is deleted at a later pass."
+                },
+                "maxDeletesPerPass": {
+                    "type": "integer",
+                    "description": "The most sessions one pass deletes; the rest wait for the next pass.",
+                    "minimum": 1
+                }
+            }
+        },
         "snapshots": {
             "type": "object",
             "additionalProperties": false,

@@ -71,6 +71,9 @@ func run() error {
 		additionalRoleBindings    string
 		everyoneSubjects          string
 		publicNamespaceHarnesses  string
+		sessionSweep              bool
+		sessionSweepInterval      time.Duration
+		sessionSweepMaxDeletes    int
 	)
 	flag.StringVar(&cfg.PlatformNamespace, "platform-namespace", "kagent", "The platform namespace the network policies and curated objects are copied from, where the operator also keeps the agent chart's OCIRepository")
 	flag.StringVar(&networkPolicyFlavor, "network-policy-flavor", "", "Kind of the network policies copied into an organization namespace: kubernetes (NetworkPolicy) or cilium (CiliumNetworkPolicy); empty copies none")
@@ -115,6 +118,9 @@ func run() error {
 	flag.StringVar(&cfg.PublicNamespace.Name, "platform-public-namespace", "", "The platform public namespace (public-agents), where the Agent Platform's shared agents run: the operator keeps in it copies of the Harnesses --platform-public-namespace-harnesses names, of the WorkerPool --curated-worker-pool with its ServiceAccount and of the --network-policies, and the agent chart's OCIRepository; no Agent copy, no binding. It does not create the namespace, and reports its state as Events regarding it and the metric agent_platform_operator_public_namespace_ready. Empty keeps none. Needs --curated-copies")
 	flag.StringVar(&publicNamespaceHarnesses, "platform-public-namespace-harnesses", "", "Comma-separated names of the Harnesses in --platform-namespace copied into --platform-public-namespace, pointed at its WorkerPool copy and at the snapshot prefix s3://<--snapshot-bucket>/<--platform-public-namespace>: every Harness there")
 	flag.Int64Var(&cfg.PublicNamespace.Workers, "platform-public-namespace-workers", 4, "Replicas of the WorkerPool copy in --platform-public-namespace while it holds a ModelConfig and an Agent or a session; 0 otherwise")
+	flag.BoolVar(&sessionSweep, "session-sweep", false, "Delete, through --kagent-target, every creator's sessions whose Agent no longer exists: the Agent UID a session's revision was pinned from matches no Agent of --kagent-api-version, so the sessions of an Agent deleted and re-created under the same name go too. Needs --kagent-target")
+	flag.DurationVar(&sessionSweepInterval, "session-sweep-interval", time.Minute, "How often --session-sweep lists the sessions and the Agents; a session with a running turn is deleted at a later pass")
+	flag.IntVar(&sessionSweepMaxDeletes, "session-sweep-max-deletes", 100, "The most sessions a pass of --session-sweep deletes; the rest wait for the next pass")
 	flag.DurationVar(&syncPeriod, "sync-period", 10*time.Minute, "How often every organization, the platform public namespace and the platform namespace are reconciled without a change")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to; 0 disables it")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address the health probes bind to")
@@ -202,13 +208,24 @@ func run() error {
 		}
 	}
 
+	if sessionSweep {
+		if kagentSessions.Target == "" {
+			return errors.New("--session-sweep needs --kagent-target: the sessions are listed and deleted through it")
+		}
+		if sessionSweepInterval <= 0 || sessionSweepMaxDeletes <= 0 {
+			return errors.New("--session-sweep needs a positive --session-sweep-interval and --session-sweep-max-deletes")
+		}
+	}
+
+	var sessions *kagent.Sessions
 	if kagentSessions.Target != "" {
 		conn, err := grpcwire.Dial(kagentSessions)
 		if err != nil {
 			return fmt.Errorf("--kagent-target: %w", err)
 		}
 		defer conn.Close() //nolint:errcheck // closed on exit
-		cfg.Erasure.Sessions = kagent.New(conn)
+		sessions = kagent.New(conn)
+		cfg.Erasure.Sessions = sessions
 	}
 	if substrateAPI.Target != "" {
 		conn, err := grpcwire.Dial(substrateAPI)
@@ -290,6 +307,14 @@ func run() error {
 		}
 		if err := p.SetupWithManager(mgr); err != nil {
 			return fmt.Errorf("platform namespace controller: %w", err)
+		}
+	}
+	if sessionSweep {
+		if err := mgr.Add(&controller.SessionSweeper{
+			Reader: mgr.GetAPIReader(), Sessions: sessions, Agent: cfg.Erasure.Agent,
+			Interval: sessionSweepInterval, MaxDeletes: sessionSweepMaxDeletes,
+		}); err != nil {
+			return fmt.Errorf("session sweep: %w", err)
 		}
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
