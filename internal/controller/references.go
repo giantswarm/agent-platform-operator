@@ -241,8 +241,6 @@ func (s *curatedSet) resolveOnce(ctx context.Context, ref reference, write bool)
 }
 
 // referencesOf are the objects a source of kind refers to in its namespace.
-// A Harness spec inline in an Agent refers to nothing the copy keeps: its
-// pool and snapshot location are rewritten and its model references removed.
 func referencesOf(kind string, src *unstructured.Unstructured) []reference {
 	spec, _, _ := unstructured.NestedMap(src.Object, "spec")
 	switch kind {
@@ -251,11 +249,11 @@ func referencesOf(kind string, src *unstructured.Unstructured) []reference {
 		if name, _, _ := unstructured.NestedString(spec, "harnessRef", fieldName); name != "" {
 			refs = append(refs, reference{kindHarness, name})
 		}
-		if name, _, _ := unstructured.NestedString(spec, "templateRef", fieldName); name != "" {
+		if name, _, _ := unstructured.NestedString(spec, "template", "ref", fieldName); name != "" {
 			refs = append(refs, reference{kindTemplate, name})
 		}
-		if tmpl, ok, _ := unstructured.NestedMap(spec, "template"); ok {
-			refs = append(refs, templateReferences(tmpl)...)
+		if inline, ok, _ := unstructured.NestedMap(spec, "template", "inline"); ok {
+			refs = append(refs, templateReferences(inline)...)
 		}
 		for _, name := range namesIn(spec, "egressPolicyRefs") {
 			refs = append(refs, reference{kindEgressPolicy, name})

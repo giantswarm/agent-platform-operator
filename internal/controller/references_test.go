@@ -21,6 +21,7 @@ const (
 	fieldTemplateRef = "templateRef"
 	fieldTools       = "tools"
 	fieldTemplate    = "template"
+	fieldInline      = "inline"
 	fieldSpec        = "spec"
 	reasonTaken      = "taken"
 	fieldKey         = "key"
@@ -37,10 +38,16 @@ func source(name string, spec map[string]any) unstructured.Unstructured {
 
 func named(name string) map[string]any { return map[string]any{fieldName: name} }
 
-// onHarness is the spec of an Agent on the Harness kagent with the template
-// fields.
+// onHarness is the spec of an Agent on the Harness kagent with the inline
+// template fields.
 func onHarness(template map[string]any) map[string]any {
-	return map[string]any{fieldHarnessRef: named(harness), fieldTemplate: template}
+	return map[string]any{fieldHarnessRef: named(harness), fieldTemplate: map[string]any{fieldInline: template}}
+}
+
+// refAgent is the spec of an Agent on the Harness kagent that refers to the
+// AgentTemplate template.
+func refAgent(template string) map[string]any {
+	return map[string]any{fieldHarnessRef: named(harness), fieldTemplate: map[string]any{fieldRef: named(template)}}
 }
 
 func mcpTool(server string) map[string]any {
@@ -66,26 +73,25 @@ func TestReferenceVerdicts(t *testing.T) {
 		want      state
 	}{
 		{name: "an inline template on a Harness the organization has", agent: onHarness(map[string]any{}), want: met},
-		{name: "an inline harness", agent: map[string]any{"harness": map[string]any{}, fieldTemplate: map[string]any{}}, want: met},
-		{name: "a Harness outside spec.capabilities.agentPlatform.harnesses", agent: map[string]any{fieldHarnessRef: named("claude"), fieldTemplate: map[string]any{}}, want: unmet},
+		{name: "a Harness outside spec.capabilities.agentPlatform.harnesses", agent: map[string]any{fieldHarnessRef: named("claude"), fieldTemplate: map[string]any{fieldInline: map[string]any{}}}, want: unmet},
 		{name: "a Harness whose copy failed", agent: onHarness(map[string]any{}), harnesses: map[string]verdict{harness: {state: unknown, reason: "timeout"}}, want: unknown},
 		{name: "a Harness whose name the organization holds", agent: onHarness(map[string]any{}), harnesses: map[string]verdict{harness: {state: unmet, reason: reasonTaken}}, want: unmet},
 		{
-			name:      "a curated templateRef",
-			agent:     map[string]any{fieldHarnessRef: named(harness), fieldTemplateRef: named("triage")},
+			name:      "a curated template.ref",
+			agent:     refAgent("triage"),
 			templates: []unstructured.Unstructured{source("triage", map[string]any{})},
 			want:      met,
 		},
-		{name: "a templateRef that is not curated", agent: map[string]any{fieldHarnessRef: named(harness), fieldTemplateRef: named("triage")}, want: unmet},
+		{name: "a template.ref that is not curated", agent: refAgent("triage"), want: unmet},
 		{
-			name:    "a templateRef while the templates cannot be listed",
-			agent:   map[string]any{fieldHarnessRef: named(harness), fieldTemplateRef: named("triage")},
+			name:    "a template.ref while the templates cannot be listed",
+			agent:   refAgent("triage"),
 			listErr: map[string]error{kindTemplate: listFailed},
 			want:    unknown,
 		},
 		{
-			name:      "a curated templateRef whose server is not curated",
-			agent:     map[string]any{fieldHarnessRef: named(harness), fieldTemplateRef: named("triage")},
+			name:      "a curated template.ref whose server is not curated",
+			agent:     refAgent("triage"),
 			templates: []unstructured.Unstructured{source("triage", map[string]any{fieldTools: []any{mcpTool("muster")}})},
 			want:      unmet,
 		},
@@ -127,7 +133,7 @@ func TestReferenceVerdicts(t *testing.T) {
 			}}}}),
 			want: unmet,
 		},
-		{name: "an EgressPolicy", agent: map[string]any{fieldHarnessRef: named(harness), fieldTemplate: map[string]any{}, "egressPolicyRefs": []any{named("open")}}, want: unmet},
+		{name: "an EgressPolicy", agent: map[string]any{fieldHarnessRef: named(harness), fieldTemplate: map[string]any{fieldInline: map[string]any{}}, "egressPolicyRefs": []any{named("open")}}, want: unmet},
 		{
 			name:    "an unmet reference beside an unknown one",
 			agent:   onHarness(map[string]any{fieldTools: []any{subAgentTool("helper"), mcpTool("muster")}}),
@@ -158,7 +164,7 @@ func TestReferenceVerdicts(t *testing.T) {
 // they were; a name another writer holds leaves it out, a failed write
 // leaves its state unknown, so no copy goes.
 func TestReferenceCopies(t *testing.T) {
-	agent := map[string]any{fieldHarnessRef: named(harness), fieldTemplateRef: named("triage")}
+	agent := refAgent("triage")
 	triage := source("triage", map[string]any{fieldTools: []any{mcpTool("muster")}})
 	muster := source("muster", map[string]any{})
 	for _, tc := range []struct {

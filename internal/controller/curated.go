@@ -165,12 +165,9 @@ func (r *OrganizationReconciler) keepCurated(ctx context.Context, t target) erro
 				setModelConfig(spec, defaultModel)
 			case kindAgent:
 				if tmpl, ok := spec["template"].(map[string]any); ok {
-					setModelConfig(tmpl, defaultModel)
-				}
-				// An inline harness runs where a Harness copy would, under a
-				// prefix no Harness name reaches.
-				if h, ok := spec["harness"].(map[string]any); ok {
-					return rewriteHarness(h, c.WorkerPool, prefix+"/agents/"+src.GetName())
+					if inline, ok := tmpl["inline"].(map[string]any); ok {
+						setModelConfig(inline, defaultModel)
+					}
 				}
 			}
 			return nil

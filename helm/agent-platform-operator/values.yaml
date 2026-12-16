@@ -129,7 +129,7 @@ curated:
   # ModelConfigs and RemoteMCPServers.
   kagentApiVersion: api.kagent.dev/v1alpha3
   # -- ate.dev API version of the WorkerPool.
-  workerPoolApiVersion: ate.dev/v1alpha1
+  workerPoolApiVersion: ate.dev/v1
 
 platformPublicNamespace:
   # -- The platform public namespace (`public-agents`), where the Agent
