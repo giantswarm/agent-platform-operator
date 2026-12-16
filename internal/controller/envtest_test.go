@@ -243,7 +243,7 @@ func startEnvtest(t *testing.T, options ...func(*controller.Config)) *cluster {
 	go recordQuotaUsage(ctx, admin)
 
 	log := &eventLog{}
-	sessions := &fakeSessions{log: log, byID: map[string]*fakeSession{}, pkg: pkgV1alpha1}
+	sessions := &fakeSessions{log: log, byID: map[string]*fakeSession{}}
 	actors := &fakeActors{log: log, sessions: sessions, linger: map[string]int{}}
 	bucket := &fakeBucket{log: log, objects: map[string]int{}, fail: map[string]error{}}
 	c := &cluster{admin: admin, rest: cfg, operator: operator, log: log, sessions: sessions, actors: actors, bucket: bucket, config: controller.Config{
