@@ -10,15 +10,15 @@ goes. No copy with a dangling reference exists.
 | Reference | Met when |
 |---|---|
 | An Agent's `harnessRef` | the Harness is in the organization's `spec.capabilities.agentPlatform.harnesses` and its copy is the operator's |
-| An Agent's `templateRef`, a tool's `subAgent.templateRef` | the AgentTemplate in `platformNamespace` carries `agent-platform.giantswarm.io/curated: "true"`, and its own references are met |
+| An Agent's `template.ref`, a tool's `subAgent.templateRef` | the AgentTemplate in `platformNamespace` carries `agent-platform.giantswarm.io/curated: "true"`, and its own references are met |
 | A tool's `mcp.server` | the RemoteMCPServer in `platformNamespace` carries the curated label, and its own references are met |
 | `systemPromptFrom`, `outputSchemaFrom`, `promptTemplate.dataSources` (ConfigMaps) | never: the operator copies no ConfigMap |
 | A skill's or plugin's `credentialRef` (Secret), a RemoteMCPServer's `headersFrom` | never: the operator copies no Secret or ConfigMap |
 | An Agent's `egressPolicyRefs` | never: the operator copies no EgressPolicy |
 
-An Agent with an inline `harness` refers to no Harness: the operator rewrites
-its pool and snapshot location and removes its model references, as for a
-Harness copy.
+An Agent's `template.inline` is read as an AgentTemplate's spec: its
+references are those of the table, and its `modelConfig` is set to the
+organization's default ModelConfig.
 
 ## Why
 

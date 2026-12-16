@@ -3,7 +3,7 @@
 //
 // An actor is not a Kubernetes object: ate-api keeps it, in the atespace of
 // the Agent's namespace, which kagent names its actors' atespace. The messages
-// are those of Substrate's pkg/proto/ateapipb/ateapi.proto.
+// are those of Substrate's api/ateapi/v1/ateapi.proto (substrate.ateapi.v1).
 package substrate
 
 import (
@@ -16,16 +16,19 @@ import (
 )
 
 const (
-	methodListActors = "/ateapi.Control/ListActors"
+	methodListActors = "/substrate.ateapi.v1.Control/ListActors"
 
-	// ListActorsRequest: atespace = 1, page_size = 2, page_token = 3.
+	// ListActorsRequest: atespace = 1, options = 2; ListOptions:
+	// page_size = 1, page_token = 2.
 	fieldAtespace  protowire.Number = 1
-	fieldPageSize  protowire.Number = 2
-	fieldPageToken protowire.Number = 3
+	fieldOptions   protowire.Number = 2
+	fieldPageSize  protowire.Number = 1
+	fieldPageToken protowire.Number = 2
 	// ListActorsResponse: actors = 1, next_page_token = 2.
 	fieldActors        protowire.Number = 1
 	fieldNextPageToken protowire.Number = 2
 
+	// pageSize is ate-api's cap for ListOptions.page_size.
 	pageSize = 1000
 	maxPages = 100
 )
@@ -42,7 +45,8 @@ func (a *Actors) Count(ctx context.Context, atespace string) (int, error) {
 	n := 0
 	token := ""
 	for range maxPages {
-		req := grpcwire.Message(nil).String(fieldAtespace, atespace).Uint(fieldPageSize, pageSize).String(fieldPageToken, token)
+		options := grpcwire.Message(nil).Uint(fieldPageSize, pageSize).String(fieldPageToken, token)
+		req := grpcwire.Message(nil).String(fieldAtespace, atespace).Message(fieldOptions, options)
 		resp, err := a.conn.Invoke(ctx, methodListActors, req)
 		if err != nil {
 			return 0, fmt.Errorf("substrate ListActors %s: %w", atespace, err)

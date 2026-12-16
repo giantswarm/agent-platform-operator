@@ -129,7 +129,7 @@ curated:
   # ModelConfigs and RemoteMCPServers.
   kagentApiVersion: api.kagent.dev/v1alpha3
   # -- ate.dev API version of the WorkerPool.
-  workerPoolApiVersion: ate.dev/v1alpha1
+  workerPoolApiVersion: ate.dev/v1
 
 platformPublicNamespace:
   # -- The platform public namespace (`public-agents`), where the Agent
@@ -248,6 +248,21 @@ erasure:
       name: ""
       # -- Key of the CA bundle in the ConfigMap.
       key: ca.crt
+
+sessionSweep:
+  # -- Delete every creator's sessions whose Agent no longer exists, through
+  # `erasure.kagent.target`: a session goes when the Agent UID its revision
+  # was pinned from matches no Agent, so an Agent deleted and re-created under
+  # the same name does not keep the old one's sessions. kagent keeps a deleted
+  # Agent's sessions otherwise. Takes effect with `erasure.kagent.target`, and
+  # kagent must admit the operator's cluster-wide `delete` on
+  # `sessions.api.kagent.dev` for another creator's session.
+  enabled: true
+  # -- How often the sweep lists the sessions and the Agents. A session with
+  # a running turn is deleted at a later pass.
+  interval: 1m
+  # -- The most sessions one pass deletes; the rest wait for the next pass.
+  maxDeletesPerPass: 100  # @schema minimum: 1
 
 commitMode:
   sourceRef:

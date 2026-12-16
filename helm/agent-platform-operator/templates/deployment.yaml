@@ -119,6 +119,11 @@ spec:
             - --kagent-target={{ . }}
             - --kagent-token-file=/var/run/secrets/agent-platform-operator/kagent/token
             {{- end }}
+            {{- if and .Values.sessionSweep.enabled .Values.erasure.kagent.target }}
+            - --session-sweep
+            - --session-sweep-interval={{ .Values.sessionSweep.interval }}
+            - --session-sweep-max-deletes={{ .Values.sessionSweep.maxDeletesPerPass }}
+            {{- end }}
             {{- with .Values.erasure.substrate.target }}
             - --substrate-target={{ . }}
             - --substrate-token-file=/var/run/secrets/agent-platform-operator/substrate/token

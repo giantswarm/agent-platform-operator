@@ -11,8 +11,8 @@ ENVTEST_K8S_VERSION ?= 1.35.x
 # components.kagent-crds and components.substrate-crds versionRange, and the
 # Flux version (appVersion) of the latest flux-app release, the management
 # cluster's Flux.
-KAGENT_CRDS_VERSION := 1.29.0
-SUBSTRATE_CRDS_VERSION := 1.17.5
+KAGENT_CRDS_VERSION := 2.0.0
+SUBSTRATE_CRDS_VERSION := 2.0.0
 FLUX_VERSION := v2.7.5
 ENVTEST_CRDS_DIR := internal/controller/testdata/crds
 
