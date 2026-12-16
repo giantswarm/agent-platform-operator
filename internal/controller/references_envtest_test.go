@@ -18,8 +18,7 @@ import (
 	orgv1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 )
 
-// templateRefField is an Agent's and a sub-agent's reference to an
-// AgentTemplate.
+// templateRefField is a sub-agent's reference to an AgentTemplate.
 const templateRefField = "templateRef"
 
 // referenceCases are the cases of the reference rule of the curated copies,
@@ -70,8 +69,8 @@ func referenceCases(t *testing.T, c *cluster) {
 			spec  map[string]any
 		}{
 			{
-				desc:  "its templateRef",
-				agent: map[string]any{harnessRefField: nameRef(curatedHarness), templateRefField: nameRef("ref-template")},
+				desc:  "its template.ref",
+				agent: refAgentSpec("ref-template"),
 				gvk:   templateGVK, ref: "ref-template", spec: templateSpec("Referenced.", nil),
 			},
 			{
@@ -119,7 +118,7 @@ func referenceCases(t *testing.T, c *cluster) {
 			t.Cleanup(func() { _ = c.admin.Delete(context.WithoutCancel(t.Context()), cm) })
 			c.createSource(t, agentGVK, name, curatedLabels, map[string]any{
 				harnessRefField: nameRef(curatedHarness),
-				templateField:   map[string]any{"systemPromptFrom": map[string]any{nameField: prompt, "key": "prompt"}},
+				templateField:   map[string]any{inlineField: map[string]any{"systemPromptFrom": map[string]any{nameField: prompt, "key": "prompt"}}},
 			})
 			c.never(t, agentGVK, ns, name)
 			c.absent(t, corev1.SchemeGroupVersion.WithKind("ConfigMap"), ns, prompt)
@@ -134,7 +133,7 @@ func referenceCases(t *testing.T, c *cluster) {
 		require.NoError(t, c.admin.Create(t.Context(), own))
 
 		c.createSource(t, templateGVK, ref, curatedLabels, templateSpec("Curated.", nil))
-		c.createSource(t, agentGVK, name, curatedLabels, map[string]any{harnessRefField: nameRef(curatedHarness), templateRefField: nameRef(ref)})
+		c.createSource(t, agentGVK, name, curatedLabels, refAgentSpec(ref))
 		require.EventuallyWithT(t, func(ct *assert.CollectT) {
 			ready := meta.FindStatusCondition(c.get(ct, org).Status.Conditions, orgv1.AgentPlatformReady)
 			if assert.NotNil(ct, ready) {
@@ -162,7 +161,7 @@ func referenceCases(t *testing.T, c *cluster) {
 		ns := c.readyNamespace(t, org).Name
 		const ref, name, later = "ref-held", "refs-held", "refs-held-later"
 		c.createSource(t, templateGVK, ref, curatedLabels, templateSpec("Held.", nil))
-		c.createSource(t, agentGVK, name, curatedLabels, map[string]any{harnessRefField: nameRef(curatedHarness), templateRefField: nameRef(ref)})
+		c.createSource(t, agentGVK, name, curatedLabels, refAgentSpec(ref))
 		c.eventually(t, agentGVK, ns, name, nil)
 		c.eventually(t, templateGVK, ns, ref, nil)
 
@@ -184,7 +183,7 @@ func referenceCases(t *testing.T, c *cluster) {
 		c.eventually(t, agentGVK, ns, name, nil)
 		c.setFinalizers(t, templateGVK, ns, ref, []string{holdFinalizer})
 		require.NoError(t, c.admin.Delete(t.Context(), c.read(t, templateGVK, ns, ref)))
-		c.createSource(t, agentGVK, later, curatedLabels, map[string]any{harnessRefField: nameRef(curatedHarness), templateRefField: nameRef(ref)})
+		c.createSource(t, agentGVK, later, curatedLabels, refAgentSpec(ref))
 		c.never(t, agentGVK, ns, later)
 		c.staysPresent(t, agentGVK, ns, name)
 		c.setFinalizers(t, templateGVK, ns, ref, nil)

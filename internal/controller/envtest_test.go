@@ -112,9 +112,9 @@ var (
 	ociGVK = schema.GroupVersionKind{Group: "source.toolkit.fluxcd.io", Version: "v1", Kind: "OCIRepository"}
 	npGVK  = schema.GroupVersionKind{Group: "networking.k8s.io", Version: "v1", Kind: "NetworkPolicy"}
 	// The versions the agent-platform chart ships: the kagent line's
-	// api.kagent.dev/v1alpha3 and Substrate's ate.dev/v1alpha1.
+	// api.kagent.dev/v1alpha3 and Substrate's ate.dev/v1.
 	kagentGV    = schema.GroupVersion{Group: "api.kagent.dev", Version: "v1alpha3"}
-	substrateGV = schema.GroupVersion{Group: "ate.dev", Version: "v1alpha1"}
+	substrateGV = schema.GroupVersion{Group: "ate.dev", Version: "v1"}
 	agentGVK    = kagentGV.WithKind("Agent")
 	templateGVK = kagentGV.WithKind("AgentTemplate")
 	harnessGVK  = kagentGV.WithKind("Harness")
@@ -344,10 +344,10 @@ func curatedSources() []*unstructured.Unstructured {
 			},
 		}),
 		obj(poolGVK, curatedPool, nil, map[string]any{
-			"replicas":     int64(4),
-			"workerImage":  workerImage,
-			"sandboxClass": "gvisor",
-			"template":     map[string]any{"serviceAccountName": poolSA},
+			"replicas":       int64(4),
+			"workerImage":    workerImage,
+			"sandboxClasses": []any{map[string]any{"name": "gvisor"}},
+			"template":       map[string]any{"serviceAccountName": poolSA},
 		}),
 		obj(agentGVK, curatedAgent, curatedLabels, agentSpec(agentPrompt, map[string]any{"modelConfig": nameRef(platformModel), toolsField: tools})),
 		obj(agentGVK, platformAgent, nil, agentSpec("Platform only.", nil)),
@@ -389,7 +389,13 @@ func templateSpec(prompt string, fields map[string]any) map[string]any {
 // agentSpec is the spec of an Agent on the curated Harness with an inline
 // template.
 func agentSpec(prompt string, fields map[string]any) map[string]any {
-	return map[string]any{harnessRefField: nameRef(curatedHarness), templateField: templateSpec(prompt, fields)}
+	return map[string]any{harnessRefField: nameRef(curatedHarness), templateField: map[string]any{inlineField: templateSpec(prompt, fields)}}
+}
+
+// refAgentSpec is the spec of an Agent on the curated Harness that refers to
+// the AgentTemplate template.
+func refAgentSpec(template string) map[string]any {
+	return map[string]any{harnessRefField: nameRef(curatedHarness), templateField: map[string]any{refField: nameRef(template)}}
 }
 
 // helmReleaseSpec is the spec of a HelmRelease of the agent chart, from the
@@ -413,6 +419,8 @@ const (
 	intervalField    = "interval"
 	harnessRefField  = "harnessRef"
 	templateField    = "template"
+	inlineField      = "inline"
+	refField         = "ref"
 	toolsField       = "tools"
 	descriptionField = "description"
 )
