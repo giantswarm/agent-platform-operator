@@ -120,6 +120,7 @@ var (
 	harnessGVK  = kagentGV.WithKind("Harness")
 	modelGVK    = kagentGV.WithKind("ModelConfig")
 	serverGVK   = kagentGV.WithKind("RemoteMCPServer")
+	egressGVK   = kagentGV.WithKind("EgressPolicy")
 	poolGVK     = substrateGV.WithKind("WorkerPool")
 	// The Flux kinds the erasure deletes.
 	kustomizationGVK = schema.GroupVersionKind{Group: "kustomize.toolkit.fluxcd.io", Version: "v1", Kind: "Kustomization"}

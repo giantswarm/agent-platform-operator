@@ -34,6 +34,9 @@ namespace is fixed, the Harnesses are `kagent.harness.name` and each
   summarizer's ModelConfig are removed, as in an organization namespace.
 - A copy of the curated WorkerPool (`curated.workerPool`) with the
   ServiceAccount its workers run as.
+- A copy of each curated EgressPolicy of `platformNamespace` that takes no
+  credential from a Secret, as in an organization namespace: the egress
+  offerings an editor's agents pick by name.
 - A copy of each network policy that `networkPolicy.names` names.
 - The agent chart's OCIRepository. An editor cannot create it:
   `agent-platform:editor` only reads OCIRepositories. As in an organization

@@ -16,6 +16,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	orgv1 "github.com/giantswarm/organization-operator/api/v1alpha1"
+
+	"github.com/giantswarm/agent-platform-operator/internal/controller"
 )
 
 // templateRefField is a sub-agent's reference to an AgentTemplate.
@@ -85,6 +87,11 @@ func referenceCases(t *testing.T, c *cluster) {
 				agent: agentSpec("With a server.", map[string]any{toolsField: []any{map[string]any{"mcp": map[string]any{"server": server}}}}),
 				gvk:   serverGVK, ref: "ref-server", spec: map[string]any{urlField: "https://tools.example.com/mcp", descriptionField: "tools"},
 			},
+			{
+				desc:  "an EgressPolicy it picks",
+				agent: withEgressPolicy(agentSpec("With egress.", nil), "ref-egress"),
+				gvk:   egressGVK, ref: "ref-egress", spec: egressSpec("https://egress.example.com"),
+			},
 		} {
 			t.Run(tc.desc, func(t *testing.T) {
 				name := "refs-" + tc.ref
@@ -123,6 +130,32 @@ func referenceCases(t *testing.T, c *cluster) {
 			c.never(t, agentGVK, ns, name)
 			c.absent(t, corev1.SchemeGroupVersion.WithKind("ConfigMap"), ns, prompt)
 		})
+	})
+
+	t.Run("a curated EgressPolicy is copied into both namespaces of an organization, for its own Agents to pick", func(t *testing.T) {
+		const name = "refs-offered-egress"
+		c.createSource(t, egressGVK, name, curatedLabels, egressSpec("https://offered.example.com"))
+		org := c.organization(t, "refs-egress")
+		ns := c.readyNamespace(t, org).Name
+		public := c.publicNamespace(t, org).Name
+		for _, target := range []string{ns, public} {
+			policy := c.eventually(t, egressGVK, target, name, nil)
+			assert.Equal(t, controller.ScopeCurated, policy.GetLabels()[controller.ObjectLabel])
+		}
+
+		// One whose credential is a Secret of the platform namespace is not
+		// copied: the reference would bind to the organization's Secret.
+		const keyed = "refs-keyed-egress"
+		c.createSource(t, egressGVK, keyed, curatedLabels, map[string]any{"destinations": []any{map[string]any{
+			"origin":         "https://secret.example.com",
+			"authentication": map[string]any{"header": "Authorization", "secretKeyRef": map[string]any{nameField: "token", "key": "token"}},
+		}}})
+		c.never(t, egressGVK, ns, keyed)
+
+		c.setSourceLabels(t.Context(), t, egressGVK, name, nil)
+		for _, target := range []string{ns, public} {
+			c.eventuallyAbsent(t, egressGVK, target, name)
+		}
 	})
 
 	t.Run("a curated AgentTemplate whose name the organization holds leaves the Agent that refers to it out", func(t *testing.T) {
@@ -229,6 +262,17 @@ func (c *cluster) createSource(t *testing.T, gvk schema.GroupVersionKind, name s
 			t.Errorf("delete %s %s: %v", gvk.Kind, name, err)
 		}
 	})
+}
+
+// withEgressPolicy is agent with the EgressPolicy policy in egressPolicyRefs.
+func withEgressPolicy(agent map[string]any, policy string) map[string]any {
+	agent["egressPolicyRefs"] = []any{nameRef(policy)}
+	return agent
+}
+
+// egressSpec is an EgressPolicy spec that opens origin without a credential.
+func egressSpec(origin string) map[string]any {
+	return map[string]any{"destinations": []any{map[string]any{"origin": origin}}}
 }
 
 // setSourceLabels sets the labels of the platform object of gvk named name.

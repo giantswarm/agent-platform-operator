@@ -30,7 +30,8 @@ import (
 const (
 	// ScopeCurated marks, as the value of ObjectLabel, a read-only copy of a
 	// curated object of the platform namespace: a Harness, the WorkerPool and
-	// its ServiceAccount, an Agent, an AgentTemplate or a RemoteMCPServer. The
+	// its ServiceAccount, an Agent, an AgentTemplate, a RemoteMCPServer or an
+	// EgressPolicy. The
 	// copy is kept while its source is curated for the organization and is
 	// brought back to its source on every reconcile.
 	ScopeCurated = "curated"
@@ -64,7 +65,7 @@ type CuratedConfig struct {
 	// curated.
 	WorkerPool string
 	// Kagent is the served version of api.kagent.dev: Agent, AgentTemplate,
-	// Harness, ModelConfig, RemoteMCPServer.
+	// EgressPolicy, Harness, ModelConfig, RemoteMCPServer.
 	Kagent schema.GroupVersion
 	// Substrate is the served version of ate.dev: WorkerPool.
 	Substrate schema.GroupVersion
@@ -80,11 +81,14 @@ func (c CuratedConfig) modelConfig() schema.GroupVersionKind {
 	return c.Kagent.WithKind("ModelConfig")
 }
 func (c CuratedConfig) server() schema.GroupVersionKind { return c.Kagent.WithKind("RemoteMCPServer") }
-func (c CuratedConfig) pool() schema.GroupVersionKind   { return c.Substrate.WithKind("WorkerPool") }
+func (c CuratedConfig) egressPolicy() schema.GroupVersionKind {
+	return c.Kagent.WithKind("EgressPolicy")
+}
+func (c CuratedConfig) pool() schema.GroupVersionKind { return c.Substrate.WithKind("WorkerPool") }
 
 // copied are the kinds of the curated copies.
 func (c CuratedConfig) copied() []schema.GroupVersionKind {
-	return []schema.GroupVersionKind{c.harness(), c.pool(), c.agent(), c.template(), c.server()}
+	return []schema.GroupVersionKind{c.harness(), c.pool(), c.agent(), c.template(), c.server(), c.egressPolicy()}
 }
 
 // Kinds are every kind the curated copies read, write or watch: the API
@@ -109,9 +113,10 @@ func (c *curated) kept(gvk schema.GroupVersionKind, name string) {
 }
 
 // keepCurated keeps the curated copies in t's namespace: the Harnesses t
-// names, the WorkerPool, and, when t copies them, the curated Agents and
-// AgentTemplates whose references are all met, with the AgentTemplates and
-// RemoteMCPServers they refer to (references.go). With those copies it gives
+// names, the WorkerPool, the curated EgressPolicies whose references are met,
+// which the namespace's own Agents pick by name, and, when t copies them, the
+// curated Agents and AgentTemplates whose references are all met, with the
+// AgentTemplates and RemoteMCPServers they refer to (references.go). With those copies it gives
 // t the AgentPlatformDefaultModelConfigured condition. It removes the copies
 // whose source is no longer curated for t or whose references are no longer
 // met.
@@ -150,8 +155,10 @@ func (r *OrganizationReconciler) keepCurated(ctx context.Context, t target) erro
 	}
 	k.complete[c.harness()] = true
 
-	// Without Agent copies the set stays empty: nothing of it is copied.
+	// Without Agent copies the set holds the EgressPolicies alone.
 	set := newCuratedSet(harnesses)
+	policies, err := r.curatedSources(ctx, c.egressPolicy())
+	set.add(kindEgressPolicy, policies, err)
 	if copiesAgents {
 		for _, kind := range []schema.GroupVersionKind{c.agent(), c.template(), c.server()} {
 			items, err := r.curatedSources(ctx, kind)
@@ -461,10 +468,10 @@ func (r *OrganizationReconciler) platformObject(ctx context.Context, gvk schema.
 
 // pruneCurated deletes the curated copies in ns that k does not keep, of the
 // kinds whose sources k read in full; without copiesAgents it never lists or
-// deletes an Agent, AgentTemplate or RemoteMCPServer, only Harnesses and the
-// WorkerPool. It deletes the copies that refer to others first: the Agents,
-// then the AgentTemplates, then the RemoteMCPServers and Harnesses they refer
-// to. A kind goes only once no copy
+// deletes an Agent, AgentTemplate or RemoteMCPServer, only EgressPolicies,
+// Harnesses and the WorkerPool. It deletes the copies that refer to others
+// first: the Agents, then the AgentTemplates, then the RemoteMCPServers,
+// EgressPolicies and Harnesses they refer to. A kind goes only once no copy
 // of an earlier kind is left to go: when one is not read in full, a deletion
 // fails, or a copy is still being deleted, the later kinds wait for the next
 // reconcile. A curated Agent copy then never outlives what it refers to,
@@ -473,7 +480,7 @@ func (r *OrganizationReconciler) platformObject(ctx context.Context, gvk schema.
 // kept Agent copy refers to a template copy that goes.
 func (r *OrganizationReconciler) pruneCurated(ctx context.Context, ns string, copiesAgents bool, k *curated) error {
 	c := r.Config.Curated
-	kinds := []schema.GroupVersionKind{c.harness(), c.pool()}
+	kinds := []schema.GroupVersionKind{c.egressPolicy(), c.harness(), c.pool()}
 	if copiesAgents {
 		kinds = append([]schema.GroupVersionKind{c.agent(), c.template(), c.server()}, kinds...)
 	}

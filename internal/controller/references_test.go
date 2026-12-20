@@ -28,6 +28,9 @@ const (
 	harness          = "kagent"
 	agentName        = "assistant"
 	writeServer      = "RemoteMCPServer muster"
+	fieldPath        = "path"
+	authorization    = "Authorization"
+	tokenKey         = "token"
 )
 
 func source(name string, spec map[string]any) unstructured.Unstructured {
@@ -50,6 +53,34 @@ func refAgent(template string) map[string]any {
 	return map[string]any{fieldHarnessRef: named(harness), fieldTemplate: map[string]any{fieldRef: named(template)}}
 }
 
+// egressAgent is the spec of an Agent on the Harness kagent that picks the
+// EgressPolicy policy.
+func egressAgent(policy string) map[string]any {
+	return map[string]any{fieldHarnessRef: named(harness), fieldTemplate: map[string]any{fieldInline: map[string]any{}}, "egressPolicyRefs": []any{named(policy)}}
+}
+
+// chatgptPolicy is an EgressPolicy spec whose credential a provider serves:
+// it refers to no object of the namespace.
+func chatgptPolicy() map[string]any {
+	return map[string]any{"destinations": []any{map[string]any{"origin": "https://chatgpt.com", "overrides": []any{map[string]any{
+		"match":             map[string]any{fieldPath: map[string]any{"prefix": "/backend-api/codex/"}},
+		fieldAuthentication: map[string]any{"header": authorization, "credentialProvider": map[string]any{fieldName: "muster.example.com", fieldPath: "chatgpt/api"}},
+	}}}}}
+}
+
+// secretPolicy is an EgressPolicy spec with one destination holding fields.
+func secretPolicy(fields map[string]any) map[string]any {
+	destination := map[string]any{"origin": "https://git.example.com"}
+	for k, v := range fields {
+		destination[k] = v
+	}
+	return map[string]any{"destinations": []any{destination}}
+}
+
+func secretAuth(name string) map[string]any {
+	return map[string]any{"header": authorization, "secretKeyRef": map[string]any{fieldName: name, fieldKey: tokenKey}}
+}
+
 func mcpTool(server string) map[string]any {
 	return map[string]any{"mcp": map[string]any{"server": map[string]any{fieldKind: kindServer, fieldName: server}}}
 }
@@ -68,6 +99,7 @@ func TestReferenceVerdicts(t *testing.T) {
 		agent     map[string]any
 		templates []unstructured.Unstructured
 		servers   []unstructured.Unstructured
+		policies  []unstructured.Unstructured
 		harnesses map[string]verdict
 		listErr   map[string]error
 		want      state
@@ -133,7 +165,23 @@ func TestReferenceVerdicts(t *testing.T) {
 			}}}}),
 			want: unmet,
 		},
-		{name: "an EgressPolicy", agent: map[string]any{fieldHarnessRef: named(harness), fieldTemplate: map[string]any{fieldInline: map[string]any{}}, "egressPolicyRefs": []any{named("open")}}, want: unmet},
+		{name: "an EgressPolicy that is not curated", agent: egressAgent("open"), want: unmet},
+		{name: "a curated EgressPolicy", agent: egressAgent("chatgpt"), policies: []unstructured.Unstructured{source("chatgpt", chatgptPolicy())}, want: met},
+		{name: "a curated EgressPolicy whose list failed", agent: egressAgent("chatgpt"), listErr: map[string]error{kindEgressPolicy: listFailed}, want: unknown},
+		{
+			name:     "a curated EgressPolicy with an origin-wide Secret",
+			agent:    egressAgent("registry"),
+			policies: []unstructured.Unstructured{source("registry", secretPolicy(map[string]any{fieldAuthentication: secretAuth("registry")}))},
+			want:     unmet,
+		},
+		{
+			name:  "a curated EgressPolicy with a Secret in an override",
+			agent: egressAgent("gitlab"),
+			policies: []unstructured.Unstructured{source("gitlab", secretPolicy(map[string]any{"overrides": []any{map[string]any{
+				"match": map[string]any{fieldPath: map[string]any{"prefix": "/api/"}}, fieldAuthentication: secretAuth("gitlab"),
+			}}}))},
+			want: unmet,
+		},
 		{
 			name:    "an unmet reference beside an unknown one",
 			agent:   onHarness(map[string]any{fieldTools: []any{subAgentTool("helper"), mcpTool("muster")}}),
@@ -150,6 +198,7 @@ func TestReferenceVerdicts(t *testing.T) {
 			s.add(kindAgent, []unstructured.Unstructured{source(agentName, tc.agent)}, nil)
 			s.add(kindTemplate, tc.templates, tc.listErr[kindTemplate])
 			s.add(kindServer, tc.servers, tc.listErr[kindServer])
+			s.add(kindEgressPolicy, tc.policies, tc.listErr[kindEgressPolicy])
 			v := s.check(context.Background(), reference{kind: kindAgent, name: agentName})
 			assert.Equal(t, tc.want, v.state, "reason: %s", v.reason)
 			if tc.want != met {

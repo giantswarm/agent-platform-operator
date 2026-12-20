@@ -102,11 +102,12 @@ With `curated.enabled` (it needs `snapshots.bucket`), the operator also keeps re
 - the Harnesses `spec.capabilities.agentPlatform.harnesses` names, with `substrate.workerPoolRef` set to the namespace's pool, `substrate.snapshotPolicy.location` set to `s3://<bucket>/<uid>/<harness>` (`s3://<bucket>/<uid>/public/<harness>` in the public namespace, inside the prefix that cleanup deletes), `kagent.memory` removed, and no compaction summarizer model (compaction uses the agent's own model);
 - the WorkerPool `curated.workerPool` with the ServiceAccount its workers run as, and the placement labels `kagent.dev/worker-pool-name` and `kagent.dev/worker-pool-namespace`;
 - the Agents and AgentTemplates labelled `agent-platform.giantswarm.io/curated: "true"` whose references are met (see "The reference rule" below), with the template's `modelConfig` set to the organization's default ModelConfig, or removed while there is none;
-- the RemoteMCPServers labelled `agent-platform.giantswarm.io/curated: "true"` that the tools of those Agents and templates name: the muster server the curated Agents reach their tools through.
+- the RemoteMCPServers labelled `agent-platform.giantswarm.io/curated: "true"` that the tools of those Agents and templates name: the muster server the curated Agents reach their tools through;
+- the EgressPolicies labelled `agent-platform.giantswarm.io/curated: "true"` that take no credential from a Secret: the installation's egress offerings (a person's ChatGPT login, a forge's credentials), which the namespace's own Agents pick by name in `egressPolicyRefs` (an Agent refers only to an EgressPolicy of its own namespace).
 
-The public namespace gets the first two only: the Harnesses and the WorkerPool. `AgentPlatformDefaultModelConfigured` is of the organization namespace, where the curated Agents run.
+The public namespace gets the Harnesses, the WorkerPool and the EgressPolicies. `AgentPlatformDefaultModelConfigured` is of the organization namespace, where the curated Agents run.
 
-**The reference rule**: a curated Agent or AgentTemplate is copied only when every object it refers to is a curated copy in the organization namespace too: its Harness must be in `spec.capabilities.agentPlatform.harnesses`, and every AgentTemplate and RemoteMCPServer it refers to must carry the curated label. Otherwise it is left out, and a copy made before goes. [docs/curated-copies.md](docs/curated-copies.md) has the full rule and why.
+**The reference rule**: a curated Agent or AgentTemplate is copied only when every object it refers to is a curated copy in the organization namespace too: its Harness must be in `spec.capabilities.agentPlatform.harnesses`, and every AgentTemplate, RemoteMCPServer and EgressPolicy it refers to must carry the curated label. Otherwise it is left out, and a copy made before goes. [docs/curated-copies.md](docs/curated-copies.md) has the full rule and why.
 
 A copy carries its source's `kagent.dev/` labels (`kagent.dev/discovery: disabled` on the muster server), and no other label of the source.
 

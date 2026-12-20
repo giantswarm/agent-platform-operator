@@ -17,8 +17,9 @@ import (
 // object it refers to is there as a curated copy too. A copy with a reference
 // that does not resolve to a curated copy would bind to an object of that name
 // that the organization writes itself (its Flux ServiceAccount creates Agents,
-// AgentTemplates and RemoteMCPServers in its namespace), so a curated,
-// read-only Agent would run the organization's template or tools.
+// AgentTemplates, RemoteMCPServers and EgressPolicies in its namespace), so a
+// curated, read-only Agent would run the organization's template, tools or
+// egress.
 
 // The kinds a curated object refers to.
 const (
@@ -29,6 +30,10 @@ const (
 	kindConfigMap    = "ConfigMap"
 	kindSecret       = "Secret"
 	kindEgressPolicy = "EgressPolicy"
+
+	// fieldAuthentication is an EgressPolicy destination's or override's
+	// credential.
+	fieldAuthentication = "authentication"
 )
 
 // reference is an object a curated object refers to, by kind and name, in its
@@ -73,15 +78,16 @@ func verdictOf(err error, what string) verdict {
 	return verdict{state: unknown, reason: fmt.Sprintf("%s: %v", what, err)}
 }
 
-// curatedSet is one reconcile's view of the curated Agents, AgentTemplates
-// and RemoteMCPServers of the platform namespace, and of the Harness copies
+// curatedSet is one reconcile's view of the curated Agents, AgentTemplates,
+// RemoteMCPServers and EgressPolicies of the platform namespace, and of the Harness copies
 // of the organization, through which it decides which objects are copied.
 type curatedSet struct {
-	// agents, templates and servers are the sources labelled
+	// agents, templates, servers and policies are the sources labelled
 	// CuratedLabel=true, by name. A kind whose list failed is in listErr.
 	agents    []unstructured.Unstructured
 	templates map[string]*unstructured.Unstructured
 	servers   map[string]*unstructured.Unstructured
+	policies  map[string]*unstructured.Unstructured
 	listErr   map[string]error
 	// harnesses are the verdicts of the Harness copies
 	// spec.capabilities.agentPlatform.harnesses names.
@@ -100,6 +106,7 @@ func newCuratedSet(harnesses map[string]verdict) *curatedSet {
 	return &curatedSet{
 		templates: map[string]*unstructured.Unstructured{},
 		servers:   map[string]*unstructured.Unstructured{},
+		policies:  map[string]*unstructured.Unstructured{},
 		listErr:   map[string]error{},
 		harnesses: harnesses,
 		checked:   map[reference]verdict{},
@@ -120,15 +127,18 @@ func (s *curatedSet) add(kind string, items []unstructured.Unstructured, err err
 			s.templates[items[i].GetName()] = &items[i]
 		case kindServer:
 			s.servers[items[i].GetName()] = &items[i]
+		case kindEgressPolicy:
+			s.policies[items[i].GetName()] = &items[i]
 		default:
 			s.agents = append(s.agents, items[i])
 		}
 	}
 }
 
-// roots are the objects copied for their own sake: the curated Agents, then
-// the curated AgentTemplates. A RemoteMCPServer is copied only for an object
-// that refers to it.
+// roots are the objects copied for their own sake: the curated Agents, the
+// curated AgentTemplates, then the curated EgressPolicies, which the
+// namespace's own Agents pick by name. A RemoteMCPServer is copied only for an
+// object that refers to it: it carries a curated Agent's toolset.
 func (s *curatedSet) roots() []reference {
 	var out []reference
 	for i := range s.agents {
@@ -136,6 +146,9 @@ func (s *curatedSet) roots() []reference {
 	}
 	for _, name := range slices.Sorted(maps.Keys(s.templates)) {
 		out = append(out, reference{kind: kindTemplate, name: name})
+	}
+	for _, name := range slices.Sorted(maps.Keys(s.policies)) {
+		out = append(out, reference{kind: kindEgressPolicy, name: name})
 	}
 	return out
 }
@@ -155,7 +168,8 @@ func (s *curatedSet) copy(ctx context.Context, ref reference) verdict {
 }
 
 // unsure reports whether a verdict of this reconcile is unknown, or a list
-// failed: then no copy of an Agent, AgentTemplate or RemoteMCPServer goes.
+// failed: then no copy of an Agent, AgentTemplate, RemoteMCPServer or
+// EgressPolicy goes.
 func (s *curatedSet) unsure() bool {
 	if len(s.listErr) > 0 {
 		return true
@@ -207,9 +221,11 @@ func (s *curatedSet) resolveOnce(ctx context.Context, ref reference, write bool)
 		src = s.templates[ref.name]
 	case kindServer:
 		src = s.servers[ref.name]
+	case kindEgressPolicy:
+		src = s.policies[ref.name]
 	default:
-		// ConfigMaps, Secrets and EgressPolicies are never copied: a
-		// reference to one would bind to the organization's own.
+		// ConfigMaps and Secrets are never copied: a reference to one would
+		// bind to the organization's own.
 		return verdict{state: unmet, reason: fmt.Sprintf("the %s is not copied into organization namespaces", ref)}
 	}
 	if err := s.listErr[ref.kind]; err != nil {
@@ -273,8 +289,37 @@ func referencesOf(kind string, src *unstructured.Unstructured) []reference {
 			}
 		}
 		return refs
+	case kindEgressPolicy:
+		return egressPolicyReferences(spec)
 	}
 	return nil
+}
+
+// egressPolicyReferences are the Secrets an EgressPolicy spec's destinations
+// take a credential from, origin-wide or in an override. A credential
+// provider or an Actor JWT refers to no object of the namespace.
+func egressPolicyReferences(spec map[string]any) []reference {
+	var refs []reference
+	secretOf := func(auth map[string]any) {
+		if name, _, _ := unstructured.NestedString(auth, "secretKeyRef", fieldName); name != "" {
+			refs = append(refs, reference{kindSecret, name})
+		}
+	}
+	destinations, _, _ := unstructured.NestedSlice(spec, "destinations")
+	for _, d := range destinations {
+		destination, _ := d.(map[string]any)
+		if auth, ok, _ := unstructured.NestedMap(destination, fieldAuthentication); ok {
+			secretOf(auth)
+		}
+		overrides, _, _ := unstructured.NestedSlice(destination, "overrides")
+		for _, o := range overrides {
+			override, _ := o.(map[string]any)
+			if auth, ok, _ := unstructured.NestedMap(override, fieldAuthentication); ok {
+				secretOf(auth)
+			}
+		}
+	}
+	return refs
 }
 
 // templateReferences are the objects an agent template spec refers to: the
@@ -333,14 +378,14 @@ func namesIn(obj map[string]any, field string) []string {
 	return names
 }
 
-// copyCuratedSet copies the curated Agents and AgentTemplates whose
-// references are met, the objects they refer to first, and records in k the
+// copyCuratedSet copies the curated Agents, AgentTemplates and
+// EgressPolicies whose references are met, the objects they refer to first, and records in k the
 // copies to keep. A copy whose source is no longer met for the organization
 // is not kept, so pruneCurated deletes it; when a verdict is unknown, k reads
 // no kind in full and no copy goes.
 func (r *OrganizationReconciler) copyCuratedSet(ctx context.Context, s *curatedSet, k *curated) error {
 	c := r.Config.Curated
-	gvk := map[string]schema.GroupVersionKind{kindAgent: c.agent(), kindTemplate: c.template(), kindServer: c.server()}
+	gvk := map[string]schema.GroupVersionKind{kindAgent: c.agent(), kindTemplate: c.template(), kindServer: c.server(), kindEgressPolicy: c.egressPolicy()}
 	log := logf.FromContext(ctx)
 	for _, root := range s.roots() {
 		if v := s.copy(ctx, root); v.state != met {
