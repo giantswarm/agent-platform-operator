@@ -7,7 +7,7 @@ require (
 	github.com/aws/aws-sdk-go-v2 v1.51.1
 	github.com/aws/aws-sdk-go-v2/config v1.34.2
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.2
-	github.com/giantswarm/organization-operator v1.6.5-0.20261218075624-6755a22b2fac
+	github.com/giantswarm/organization-operator v1.6.5-0.20261221094946-0b3f84ef2d17
 	github.com/prometheus/client_golang v1.25.0
 	github.com/stretchr/testify v1.12.1
 	google.golang.org/grpc v1.86.0
