@@ -41,7 +41,7 @@ const (
 var (
 	sessionSweepRuns = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "agent_platform_operator_session_sweep_runs_total",
-		Help: "Passes of the deleted-Agent session sweep; result is success, or error when the sessions or the Agents could not be listed or a delete failed.",
+		Help: "Passes of the deleted-Agent session sweep; result is success, or error when the sessions or the Agents could not be listed a delete failed, or a session was not found a second time.",
 	}, []string{"result"})
 	sessionSweepFound = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "agent_platform_operator_session_sweep_sessions_found",
@@ -72,16 +72,24 @@ type AgentSessions interface {
 }
 
 // SessionSweeper deletes, at every Interval, the sessions whose Agent no
-// longer exists, at most MaxDeletes a pass. It runs on the elected leader.
+// longer exists, at most MaxDeletesPerPass a pass. It runs on the elected leader.
 type SessionSweeper struct {
 	// Reader lists the Agents; it reads the API server, not a cache, so an
 	// Agent created after the sessions were listed is found.
 	Reader   client.Reader
 	Sessions AgentSessions
 	// Agent is the kind of kagent's Agents.
-	Agent      schema.GroupVersionKind
-	Interval   time.Duration
-	MaxDeletes int
+	Agent             schema.GroupVersionKind
+	Interval          time.Duration
+	MaxDeletesPerPass int
+
+	// last is the ID of the last session a pass tried to delete: the next
+	// pass goes on after it, so sessions that cannot be deleted do not hold
+	// up the others.
+	last string
+	// notFound are the listed sessions whose last delete kagent answered
+	// NotFound.
+	notFound map[string]bool
 }
 
 // SweepResult is what one pass did.
@@ -89,7 +97,7 @@ type SweepResult struct {
 	// Found is the number of sessions of deleted Agents listed.
 	Found int
 	// Deleted, Busy, NotFound and Failed count the deletes by outcome; the
-	// sessions past MaxDeletes wait for the next pass.
+	// sessions past MaxDeletesPerPass wait for the next pass.
 	Deleted, Busy, NotFound, Failed int
 }
 
@@ -133,11 +141,12 @@ func (s *SessionSweeper) run(ctx context.Context) {
 }
 
 // Sweep lists every creator's sessions, then the Agents, and deletes up to
-// MaxDeletes sessions whose Agent UID matches no Agent. The sessions are
+// MaxDeletesPerPass sessions whose Agent UID matches no Agent. The sessions are
 // listed first: a session listed is of an Agent created before the listing,
 // so the Agent listing after it holds that Agent unless it was deleted. A
 // session without an Agent UID is left alone. A listing that fails deletes
-// nothing.
+// nothing. A listed session kagent does not find a second time fails the pass:
+// it is not gone, kagent refuses the operator its delete.
 func (s *SessionSweeper) Sweep(ctx context.Context) (SweepResult, error) {
 	log := logf.FromContext(ctx)
 	var result SweepResult
@@ -158,9 +167,20 @@ func (s *SessionSweeper) Sweep(ctx context.Context) (SweepResult, error) {
 	result.Found = len(orphans)
 	sessionSweepFound.Set(float64(result.Found))
 	slices.SortFunc(orphans, func(a, b kagent.Session) int { return strings.Compare(a.ID, b.ID) })
+	next := slices.IndexFunc(orphans, func(o kagent.Session) bool { return o.ID > s.last })
+	if next > 0 {
+		orphans = slices.Concat(orphans[next:], orphans[:next])
+	}
+	seen := s.notFound
+	s.notFound = map[string]bool{}
+	for _, session := range orphans {
+		if seen[session.ID] {
+			s.notFound[session.ID] = true
+		}
+	}
 
 	var errs []error
-	batch := orphans[:min(len(orphans), s.MaxDeletes)]
+	batch := orphans[:min(len(orphans), s.MaxDeletesPerPass)]
 	for _, session := range batch {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
@@ -168,6 +188,9 @@ func (s *SessionSweeper) Sweep(ctx context.Context) (SweepResult, error) {
 		keys := []any{"session", session.ID, "namespace", session.Namespace, "agent", session.Agent, "agentUID", session.AgentUID}
 		outcome := sweepDeleted
 		err := s.Sessions.Delete(ctx, session.ID)
+		s.last = session.ID
+		refused := s.notFound[session.ID]
+		delete(s.notFound, session.ID)
 		switch status.Code(err) {
 		case codes.OK:
 			result.Deleted++
@@ -179,6 +202,10 @@ func (s *SessionSweeper) Sweep(ctx context.Context) (SweepResult, error) {
 		case codes.NotFound:
 			outcome = sweepNotFound
 			result.NotFound++
+			s.notFound[session.ID] = true
+			if refused {
+				errs = append(errs, err)
+			}
 			log.Info("session of a deleted Agent not found: gone, or kagent refuses the operator another creator's session", append(keys, "reason", err.Error())...)
 		default:
 			outcome = sweepFailed

@@ -55,14 +55,14 @@ func TestSessionSweepEnvtest(t *testing.T) {
 	require.NoError(t, err)
 	sessions, ok := c.config.Erasure.Sessions.(controller.AgentSessions)
 	require.True(t, ok, "the operator's kagent client lists sessions with their Agent")
-	sweeper := &controller.SessionSweeper{Reader: reader, Sessions: sessions, Agent: agentGVK, Interval: time.Hour, MaxDeletes: 1}
+	sweeper := &controller.SessionSweeper{Reader: reader, Sessions: sessions, Agent: agentGVK, Interval: time.Hour, MaxDeletesPerPass: 1}
 
 	result, err := sweeper.Sweep(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, controller.SweepResult{Found: 2, Deleted: 1}, result)
 	// kagent deletes a session asynchronously: the next listing may still
 	// hold the one just deleted, and deleting it again is harmless.
-	sweeper.MaxDeletes = 10
+	sweeper.MaxDeletesPerPass = 10
 	_, err = sweeper.Sweep(ctx)
 	require.NoError(t, err)
 

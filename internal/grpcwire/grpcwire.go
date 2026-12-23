@@ -1,14 +1,12 @@
-// Package grpcwire calls the few gRPC methods the erasure needs on kagent and
-// Substrate with hand-encoded protobuf messages, as the operator's own
-// ServiceAccount.
+// Package grpcwire calls the few gRPC methods the operator needs on kagent
+// with hand-encoded protobuf messages, as the operator's own ServiceAccount.
 //
-// The operator calls three methods and reads a handful of fields; the
-// generated clients of kagent and Substrate come with their modules, which
-// need Go 1.27.3 (this repository is on 1.26). The field numbers are those of
-// the services' .proto files, named in each caller. Exit: once this
-// repository's Go reaches the modules' go directive, replace the callers with
-// the generated clients (kagent's go/api/gen, Substrate's
-// pkg/proto/ateapipb) and remove this package.
+// The operator calls three methods and reads a handful of fields; kagent's
+// generated client comes with its module, which needs Go 1.27.5 (this
+// repository is on 1.26). The field numbers are those of the services' .proto
+// files, named in each caller. Exit: once this repository's Go reaches the
+// module's go directive, replace the callers with the generated client
+// (kagent's go/api/gen) and remove this package.
 package grpcwire
 
 import (

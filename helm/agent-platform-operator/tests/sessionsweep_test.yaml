@@ -4,7 +4,7 @@ templates:
 tests:
   - it: sweeps the sessions of deleted Agents through kagent by default
     set:
-      erasure.kagent.target: grpc://kagent-controller.kagent.svc:8083
+      kagent.target: grpc://kagent-controller.kagent.svc:8083
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args
@@ -14,10 +14,10 @@ tests:
           content: --session-sweep-interval=1m
       - contains:
           path: spec.template.spec.containers[0].args
-          content: --session-sweep-max-deletes=100
+          content: --session-sweep-max-deletes-per-pass=100
   - it: passes the interval and the bound of a pass
     set:
-      erasure.kagent.target: grpc://kagent-controller.kagent.svc:8083
+      kagent.target: grpc://kagent-controller.kagent.svc:8083
       sessionSweep:
         interval: 30s
         maxDeletesPerPass: 20
@@ -27,7 +27,7 @@ tests:
           content: --session-sweep-interval=30s
       - contains:
           path: spec.template.spec.containers[0].args
-          content: --session-sweep-max-deletes=20
+          content: --session-sweep-max-deletes-per-pass=20
   - it: does not sweep without kagent
     asserts:
       - notContains:
@@ -35,7 +35,7 @@ tests:
           content: --session-sweep
   - it: does not sweep when disabled
     set:
-      erasure.kagent.target: grpc://kagent-controller.kagent.svc:8083
+      kagent.target: grpc://kagent-controller.kagent.svc:8083
       sessionSweep.enabled: false
     asserts:
       - notContains:

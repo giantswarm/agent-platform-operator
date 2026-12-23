@@ -39,11 +39,12 @@ type Sessions interface {
 	// Any reports whether a creator holds a session of the Agents in
 	// namespace; it stops at the first one (the worker replica rule).
 	Any(ctx context.Context, namespace string) (bool, error)
-	// Delete deletes one session; one already gone is no error.
+	// Delete deletes one session; NotFound is an error (see
+	// kagent.Sessions.Delete).
 	Delete(ctx context.Context, id string) error
 }
 
-// Actors is Substrate's actor listing.
+// Actors is kagent's listing of Substrate's actors.
 type Actors interface {
 	// Count is the number of actors in atespace (the organization
 	// namespace's name), whatever their state.
@@ -369,8 +370,8 @@ func (r *OrganizationReconciler) eraseWorkloads(ctx context.Context, org *orgv1.
 }
 
 // eraseSessions deletes every session of the Agents of the organization's
-// namespaces through kagent, until none is left, then waits until Substrate
-// holds no actor of either: once none is left, no snapshot upload starts.
+// namespaces through kagent, until none is left, then waits until kagent
+// lists no Substrate actor of either: once none is left, no snapshot upload starts.
 // Empty names in namespaces are skipped.
 func (r *OrganizationReconciler) eraseSessions(ctx context.Context, namespaces []string) (*waiting, error) {
 	e := r.Config.Erasure

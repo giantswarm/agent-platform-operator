@@ -434,7 +434,7 @@ func fluxObjectLabels(org *orgv1.Organization) map[string]string {
 func kustomizationSpec(path, ns string) map[string]any {
 	return map[string]any{
 		intervalField:        fluxInterval,
-		"path":               path,
+		pathField:            path,
 		"prune":              true,
 		"deletionPolicy":     "WaitForTermination",
 		"suspend":            false,

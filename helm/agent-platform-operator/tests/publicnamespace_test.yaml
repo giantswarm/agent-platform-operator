@@ -14,7 +14,7 @@ tests:
     set: &public
       curated.enabled: true
       snapshots.bucket: agent-snapshots
-      erasure.kagent.target: grpc://kagent-controller.kagent.svc:8083
+      kagent.target: grpc://kagent-controller.kagent.svc:8083
       platformPublicNamespace:
         name: public-agents
         harnesses: [kagent, claude]

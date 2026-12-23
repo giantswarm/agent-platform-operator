@@ -101,7 +101,7 @@ func sweepAgent(namespace, name, uid string) *metav1.PartialObjectMetadata {
 func newSweeper(t *testing.T, k *sweepKagent, reader client.Reader, maxDeletes int) *SessionSweeper {
 	t.Helper()
 	_, conn := grpcwiretest.Start(t, "operator-token", k.handle)
-	return &SessionSweeper{Reader: reader, Sessions: kagent.New(conn), Agent: sweepAgentGVK, Interval: time.Hour, MaxDeletes: maxDeletes}
+	return &SessionSweeper{Reader: reader, Sessions: kagent.New(conn), Agent: sweepAgentGVK, Interval: time.Hour, MaxDeletesPerPass: maxDeletes}
 }
 
 func agentsReader(objs ...client.Object) client.WithWatch {
@@ -136,7 +136,7 @@ func TestSweepDeletesTheSessionsOfDeletedAgents(t *testing.T) {
 	assert.Equal(t, SweepResult{}, result, "a second pass found sessions to delete")
 }
 
-// A pass deletes at most MaxDeletes sessions; the next pass deletes the
+// A pass deletes at most MaxDeletesPerPass sessions; the next pass deletes the
 // rest.
 func TestSweepBoundsTheDeletesOfAPass(t *testing.T) {
 	ids := []string{"s-c", "s-a", "s-b"}
@@ -155,6 +155,52 @@ func TestSweepBoundsTheDeletesOfAPass(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, SweepResult{Found: 1, Deleted: 1}, result)
 	assert.Equal(t, []string{ids[1], ids[2], ids[0]}, k.deletedIDs())
+}
+
+// Sessions that stay busy do not hold up the others: each pass goes on after
+// the last session the one before tried, and starts over at the end.
+func TestSweepGoesOnAfterTheLastSessionTried(t *testing.T) {
+	busy := status.Error(codes.FailedPrecondition, "session has an active turn")
+	k := &sweepKagent{refuse: map[string]error{"s-1": busy, "s-2": busy}}
+	for _, id := range []string{"s-1", "s-2", "s-3"} {
+		k.sessions = append(k.sessions, sweepSession{id, sweepNS, goneAgent, goneUID})
+	}
+	s := newSweeper(t, k, agentsReader(), 2)
+
+	result, err := s.Sweep(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, SweepResult{Found: 3, Busy: 2}, result)
+
+	result, err = s.Sweep(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, SweepResult{Found: 3, Deleted: 1, Busy: 1}, result)
+	assert.Equal(t, []string{"s-3"}, k.deletedIDs())
+}
+
+// One NotFound can be a session deleted meanwhile; a second for a session
+// still listed is kagent refusing the delete, and fails the pass.
+func TestSweepFailsWhenAListedSessionIsNotFoundAgain(t *testing.T) {
+	k := &sweepKagent{
+		sessions: []sweepSession{{"s-refused", sweepNS, goneAgent, goneUID}},
+		refuse:   map[string]error{"s-refused": status.Error(codes.NotFound, "Session not found")},
+	}
+	s := newSweeper(t, k, agentsReader(), 10)
+
+	result, err := s.Sweep(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, SweepResult{Found: 1, NotFound: 1}, result)
+
+	result, err = s.Sweep(t.Context())
+	require.Error(t, err)
+	assert.Equal(t, codes.NotFound, status.Code(err))
+	assert.Equal(t, SweepResult{Found: 1, NotFound: 1}, result)
+
+	k.mu.Lock()
+	k.refuse = nil
+	k.mu.Unlock()
+	result, err = s.Sweep(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, SweepResult{Found: 1, Deleted: 1}, result)
 }
 
 // A session with a running turn (FailedPrecondition) or a conflicting

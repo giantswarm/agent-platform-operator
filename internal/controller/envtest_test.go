@@ -170,7 +170,7 @@ func startEnvtest(t *testing.T, options ...func(*controller.Config)) *cluster {
 		"--set", "commitMode.sourceRef.name="+fluxSource,
 		"--set", "commitMode.installationKustomization.name="+installationKS,
 		"--set", "snapshots.bucket="+snapshotBucket,
-		"--set", "erasure.kagent.target=grpc://kagent-controller.kagent.svc:8083",
+		"--set", "kagent.target=grpc://kagent-controller.kagent.svc:8083",
 		// The Role for the Events regarding the platform public namespace.
 		"--set", "platformPublicNamespace.name="+publicNS,
 		"--set-json", `additionalRoleBindings=[{"clusterRoleName":"`+bindingClusterRole+`","subjects":[{"kind":"ServiceAccount","namespace":"`+bindingNS+`","name":"`+bindingSA+`"}]},{"clusterRoleName":"`+bindingClusterRole+`","subjects":[{"kind":"ServiceAccount","namespace":"`+bindingNS+`","name":"`+bindingSecondSA+`"}]}]`,

@@ -7,12 +7,13 @@ SETUP_ENVTEST := go run sigs.k8s.io/controller-runtime/tools/setup-envtest@relea
 ENVTEST_K8S_VERSION ?= 1.35.x
 
 # The CRDs the envtest suite installs, at the versions a management cluster
-# serves: the latest stable release inside the agent-platform chart's
-# components.kagent-crds and components.substrate-crds versionRange, and the
+# serves: the latest release, a candidate while there is no stable one, inside
+# the agent-platform chart's components.kagent-crds and
+# components.substrate-crds versionRange, and the
 # Flux version (appVersion) of the latest flux-app release, the management
 # cluster's Flux.
-KAGENT_CRDS_VERSION := 2.0.0
-SUBSTRATE_CRDS_VERSION := 2.0.0
+KAGENT_CRDS_VERSION := 2.0.0-rc.2
+SUBSTRATE_CRDS_VERSION := 2.0.0-rc.3
 FLUX_VERSION := v2.7.5
 ENVTEST_CRDS_DIR := internal/controller/testdata/crds
 

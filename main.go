@@ -48,30 +48,30 @@ func main() {
 
 func run() error {
 	var (
-		cfg                       controller.Config
-		snapshotEndpoint          string
-		snapshotUsePathStyle      bool
-		networkPolicyFlavor       string
-		networkPolicies           string
-		curatedCopies             bool
-		curatedWorkerPool         string
-		kagentAPIVersion          string
-		workerPoolAPIVersion      string
-		objectQuota               string
-		kustomizationAPIVersion   string
-		helmReleaseAPIVersion     string
-		kagentSessions            grpcwire.Config
-		syncPeriod                time.Duration
-		metricsAddr, probeAddr    string
-		leaderElect               bool
-		leaderElectionNamespace   string
-		installationKustomization string
-		additionalRoleBindings    string
-		everyoneSubjects          string
-		publicNamespaceHarnesses  string
-		sessionSweep              bool
-		sessionSweepInterval      time.Duration
-		sessionSweepMaxDeletes    int
+		cfg                           controller.Config
+		snapshotEndpoint              string
+		snapshotUsePathStyle          bool
+		networkPolicyFlavor           string
+		networkPolicies               string
+		curatedCopies                 bool
+		curatedWorkerPool             string
+		kagentAPIVersion              string
+		workerPoolAPIVersion          string
+		objectQuota                   string
+		kustomizationAPIVersion       string
+		helmReleaseAPIVersion         string
+		kagentSessions                grpcwire.Config
+		syncPeriod                    time.Duration
+		metricsAddr, probeAddr        string
+		leaderElect                   bool
+		leaderElectionNamespace       string
+		installationKustomization     string
+		additionalRoleBindings        string
+		everyoneSubjects              string
+		publicNamespaceHarnesses      string
+		sessionSweep                  bool
+		sessionSweepInterval          time.Duration
+		sessionSweepMaxDeletesPerPass int
 	)
 	flag.StringVar(&cfg.PlatformNamespace, "platform-namespace", "kagent", "The platform namespace the network policies and curated objects are copied from, where the operator also keeps the agent chart's OCIRepository")
 	flag.StringVar(&networkPolicyFlavor, "network-policy-flavor", "", "Kind of the network policies copied into an organization namespace: kubernetes (NetworkPolicy) or cilium (CiliumNetworkPolicy); empty copies none")
@@ -90,9 +90,9 @@ func run() error {
 	flag.StringVar(&cfg.SnapshotBucket, "snapshot-bucket", "", "Bucket of the organizations' worker snapshots: status.capabilities.agentPlatform.snapshotPrefix is s3://<bucket>/<uid>; empty leaves it empty")
 	flag.StringVar(&snapshotEndpoint, "snapshot-endpoint", "", "S3 endpoint URL for snapshot cleanup; empty uses the AWS endpoint")
 	flag.BoolVar(&snapshotUsePathStyle, "snapshot-use-path-style", false, "Address snapshot buckets in the URL path")
-	flag.BoolVar(&curatedCopies, "curated-copies", false, "Copy the curated objects of --platform-namespace into every organization namespace: the Harnesses its spec.capabilities.agentPlatform.harnesses names, the WorkerPool --curated-worker-pool with its ServiceAccount, the Agents and AgentTemplates labelled "+v1alpha1.CuratedLabel+"=true and the RemoteMCPServers they name. Needs --snapshot-bucket")
+	flag.BoolVar(&curatedCopies, "curated-copies", false, "Copy the curated objects of --platform-namespace into every organization namespace: the Harnesses its spec.capabilities.agentPlatform.harnesses names, the WorkerPool --curated-worker-pool with its ServiceAccount, the Agents and AgentTemplates labelled "+v1alpha1.CuratedLabel+"=true, the RemoteMCPServers they name and the EgressPolicies labelled the same that take no credential from a Secret. Needs --snapshot-bucket")
 	flag.StringVar(&curatedWorkerPool, "curated-worker-pool", "kagent-default", "The curated WorkerPool in --platform-namespace every organization gets a copy of")
-	flag.StringVar(&kagentAPIVersion, "kagent-api-version", "api.kagent.dev/v1alpha3", "api.kagent.dev API version of the Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers; cleanup deletes a deleted organization's Agents of it")
+	flag.StringVar(&kagentAPIVersion, "kagent-api-version", "api.kagent.dev/v1alpha3", "api.kagent.dev API version of the Agents, AgentTemplates, EgressPolicies, Harnesses, ModelConfigs and RemoteMCPServers; cleanup deletes a deleted organization's Agents of it")
 	flag.StringVar(&workerPoolAPIVersion, "workerpool-api-version", "ate.dev/v1", "ate.dev API version of the WorkerPool")
 	flag.StringVar(&objectQuota, "object-quota", "", "Comma-separated <resource>=<count> hard limits of the ResourceQuota "+controller.ObjectQuotaName+" kept in every organization namespace, for example configmaps=500,count/agents.api.kagent.dev=200; empty keeps none")
 	flag.StringVar(&kustomizationAPIVersion, "flux-kustomization-api-version", "kustomize.toolkit.fluxcd.io/v1", "kustomize.toolkit.fluxcd.io API version of the organizations' Flux Kustomizations and of the installation's")
@@ -115,7 +115,7 @@ func run() error {
 	flag.Int64Var(&cfg.PublicNamespace.Workers, "platform-public-namespace-workers", 4, "Replicas of the WorkerPool copy in --platform-public-namespace while it holds a ModelConfig and an Agent or a session; 0 otherwise")
 	flag.BoolVar(&sessionSweep, "session-sweep", false, "Delete, through --kagent-target, every creator's sessions whose Agent no longer exists: the Agent UID a session's revision was pinned from matches no Agent of --kagent-api-version, so the sessions of an Agent deleted and re-created under the same name go too. Needs --kagent-target")
 	flag.DurationVar(&sessionSweepInterval, "session-sweep-interval", time.Minute, "How often --session-sweep lists the sessions and the Agents; a session with a running turn is deleted at a later pass")
-	flag.IntVar(&sessionSweepMaxDeletes, "session-sweep-max-deletes", 100, "The most sessions a pass of --session-sweep deletes; the rest wait for the next pass")
+	flag.IntVar(&sessionSweepMaxDeletesPerPass, "session-sweep-max-deletes-per-pass", 100, "The most deletes a pass of --session-sweep tries; the next pass goes on after the last session tried")
 	flag.DurationVar(&syncPeriod, "sync-period", 10*time.Minute, "How often every organization, the platform public namespace and the platform namespace are reconciled without a change")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to; 0 disables it")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address the health probes bind to")
@@ -207,8 +207,8 @@ func run() error {
 		if kagentSessions.Target == "" {
 			return errors.New("--session-sweep needs --kagent-target: the sessions are listed and deleted through it")
 		}
-		if sessionSweepInterval <= 0 || sessionSweepMaxDeletes <= 0 {
-			return errors.New("--session-sweep needs a positive --session-sweep-interval and --session-sweep-max-deletes")
+		if sessionSweepInterval <= 0 || sessionSweepMaxDeletesPerPass <= 0 {
+			return errors.New("--session-sweep needs a positive --session-sweep-interval and --session-sweep-max-deletes-per-pass")
 		}
 	}
 
@@ -300,7 +300,7 @@ func run() error {
 	if sessionSweep {
 		if err := mgr.Add(&controller.SessionSweeper{
 			Reader: mgr.GetAPIReader(), Sessions: sessions, Agent: cfg.Erasure.Agent,
-			Interval: sessionSweepInterval, MaxDeletes: sessionSweepMaxDeletes,
+			Interval: sessionSweepInterval, MaxDeletesPerPass: sessionSweepMaxDeletesPerPass,
 		}); err != nil {
 			return fmt.Errorf("session sweep: %w", err)
 		}

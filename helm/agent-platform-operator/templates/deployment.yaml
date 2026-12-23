@@ -54,15 +54,14 @@ spec:
             - --snapshot-use-path-style
             {{- end }}
             {{- if .Values.curated.enabled }}
-            {{- if not .Values.erasure.kagent.target }}
-            {{- fail "curated.enabled needs erasure.kagent.target: a deleted organization's sessions are removed, and its actors waited for, through it" }}
+            {{- if not .Values.kagent.target }}
+            {{- fail "curated.enabled needs kagent.target: a deleted organization's sessions are removed, and its actors waited for, through it" }}
             {{- end }}
             {{- if not .Values.snapshots.bucket }}
             {{- fail "curated.enabled needs snapshots.bucket: a Harness copy's snapshot location is s3://<bucket>/<uid>/<harness>" }}
             {{- end }}
             - --curated-copies
             - --curated-worker-pool={{ required "curated.workerPool is required with curated.enabled" .Values.curated.workerPool }}
-            - --kagent-api-version={{ .Values.curated.kagentApiVersion }}
             - --workerpool-api-version={{ .Values.curated.workerPoolApiVersion }}
             {{- end }}
             {{- with .Values.platformPublicNamespace }}
@@ -115,14 +114,15 @@ spec:
             {{- end }}
             - --snapshot-erase-delay={{ .Values.erasure.snapshotDelay }}
             - --erasure-poll-interval={{ .Values.erasure.pollInterval }}
-            {{- with .Values.erasure.kagent.target }}
+            - --kagent-api-version={{ .Values.kagent.apiVersion }}
+            {{- with .Values.kagent.target }}
             - --kagent-target={{ . }}
             - --kagent-token-file=/var/run/secrets/agent-platform-operator/kagent/token
             {{- end }}
-            {{- if and .Values.sessionSweep.enabled .Values.erasure.kagent.target }}
+            {{- if and .Values.sessionSweep.enabled .Values.kagent.target }}
             - --session-sweep
             - --session-sweep-interval={{ .Values.sessionSweep.interval }}
-            - --session-sweep-max-deletes={{ .Values.sessionSweep.maxDeletesPerPass }}
+            - --session-sweep-max-deletes-per-pass={{ .Values.sessionSweep.maxDeletesPerPass }}
             {{- end }}
             - --sync-period={{ .Values.syncPeriod }}
             - --leader-election-namespace={{ .Release.Namespace }}
@@ -171,7 +171,7 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
-          {{- with .Values.erasure.kagent }}
+          {{- with .Values.kagent }}
           {{- if .target }}
           volumeMounts:
             - name: kagent-token
@@ -185,7 +185,7 @@ spec:
             sources:
               - serviceAccountToken:
                   path: token
-                  audience: {{ required "erasure.kagent.audience is required with erasure.kagent.target" .audience }}
+                  audience: {{ required "kagent.audience is required with kagent.target" .audience }}
                   expirationSeconds: 3600
           {{- end }}
           {{- end }}

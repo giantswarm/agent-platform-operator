@@ -2,6 +2,7 @@ package controller_test
 
 import (
 	"context"
+	"maps"
 	"testing"
 	"time"
 
@@ -90,7 +91,7 @@ func referenceCases(t *testing.T, c *cluster) {
 			{
 				desc:  "an EgressPolicy it picks",
 				agent: withEgressPolicy(agentSpec("With egress.", nil), "ref-egress"),
-				gvk:   egressGVK, ref: "ref-egress", spec: egressSpec("https://egress.example.com"),
+				gvk:   egressGVK, ref: "ref-egress", spec: egressSpec("https://egress.example.com", nil),
 			},
 		} {
 			t.Run(tc.desc, func(t *testing.T) {
@@ -134,7 +135,7 @@ func referenceCases(t *testing.T, c *cluster) {
 
 	t.Run("a curated EgressPolicy is copied into both namespaces of an organization, for its own Agents to pick", func(t *testing.T) {
 		const name = "refs-offered-egress"
-		c.createSource(t, egressGVK, name, curatedLabels, egressSpec("https://offered.example.com"))
+		c.createSource(t, egressGVK, name, curatedLabels, egressSpec("https://offered.example.com", nil))
 		org := c.organization(t, "refs-egress")
 		ns := c.readyNamespace(t, org).Name
 		public := c.publicNamespace(t, org).Name
@@ -146,11 +147,14 @@ func referenceCases(t *testing.T, c *cluster) {
 		// One whose credential is a Secret of the platform namespace is not
 		// copied: the reference would bind to the organization's Secret.
 		const keyed = "refs-keyed-egress"
-		c.createSource(t, egressGVK, keyed, curatedLabels, map[string]any{"destinations": []any{map[string]any{
-			"origin":         "https://secret.example.com",
-			"authentication": map[string]any{"header": "Authorization", "secretKeyRef": map[string]any{nameField: "token", "key": "token"}},
-		}}})
+		c.createSource(t, egressGVK, keyed, curatedLabels, egressSpec("https://secret.example.com", map[string]any{"authentication": secretAuthentication()}))
 		c.never(t, egressGVK, ns, keyed)
+		const keyedOverride = "refs-keyed-override-egress"
+		c.createSource(t, egressGVK, keyedOverride, curatedLabels, egressSpec("https://override.example.com", map[string]any{"overrides": []any{map[string]any{
+			"match":          map[string]any{pathField: map[string]any{"prefix": "/api/"}},
+			"authentication": secretAuthentication(),
+		}}}))
+		c.never(t, egressGVK, ns, keyedOverride)
 
 		c.setSourceLabels(t.Context(), t, egressGVK, name, nil)
 		for _, target := range []string{ns, public} {
@@ -270,9 +274,22 @@ func withEgressPolicy(agent map[string]any, policy string) map[string]any {
 	return agent
 }
 
-// egressSpec is an EgressPolicy spec that opens origin without a credential.
-func egressSpec(origin string) map[string]any {
-	return map[string]any{"destinations": []any{map[string]any{"origin": origin}}}
+// pathField is the key of a path in a spec.
+const pathField = "path"
+
+// egressSpec is an EgressPolicy spec that opens origin; fields are the
+// destination's others, nil for none.
+func egressSpec(origin string, fields map[string]any) map[string]any {
+	destination := map[string]any{"origin": origin}
+	maps.Copy(destination, fields)
+	return map[string]any{"destinations": []any{destination}}
+}
+
+// secretAuthentication is a destination's or an override's credential taken
+// from a Secret.
+func secretAuthentication() map[string]any {
+	const secret = "token"
+	return map[string]any{"header": "Authorization", "secretKeyRef": map[string]any{nameField: secret, "key": secret}}
 }
 
 // setSourceLabels sets the labels of the platform object of gvk named name.
