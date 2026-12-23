@@ -171,8 +171,6 @@ func startEnvtest(t *testing.T, options ...func(*controller.Config)) *cluster {
 		"--set", "commitMode.installationKustomization.name="+installationKS,
 		"--set", "snapshots.bucket="+snapshotBucket,
 		"--set", "erasure.kagent.target=grpc://kagent-controller.kagent.svc:8083",
-		"--set", "erasure.substrate.target=grpcs://ate-api.substrate.svc",
-		"--set", "erasure.substrate.audience=ate-api",
 		// The Role for the Events regarding the platform public namespace.
 		"--set", "platformPublicNamespace.name="+publicNS,
 		"--set-json", `additionalRoleBindings=[{"clusterRoleName":"`+bindingClusterRole+`","subjects":[{"kind":"ServiceAccount","namespace":"`+bindingNS+`","name":"`+bindingSA+`"}]},{"clusterRoleName":"`+bindingClusterRole+`","subjects":[{"kind":"ServiceAccount","namespace":"`+bindingNS+`","name":"`+bindingSecondSA+`"}]}]`,

@@ -54,8 +54,8 @@ spec:
             - --snapshot-use-path-style
             {{- end }}
             {{- if .Values.curated.enabled }}
-            {{- if not (and .Values.erasure.kagent.target .Values.erasure.substrate.target) }}
-            {{- fail "curated.enabled needs erasure.kagent.target and erasure.substrate.target: a deleted organization's sessions and actors are erased through them" }}
+            {{- if not .Values.erasure.kagent.target }}
+            {{- fail "curated.enabled needs erasure.kagent.target: a deleted organization's sessions are removed, and its actors waited for, through it" }}
             {{- end }}
             {{- if not .Values.snapshots.bucket }}
             {{- fail "curated.enabled needs snapshots.bucket: a Harness copy's snapshot location is s3://<bucket>/<uid>/<harness>" }}
@@ -124,19 +124,6 @@ spec:
             - --session-sweep-interval={{ .Values.sessionSweep.interval }}
             - --session-sweep-max-deletes={{ .Values.sessionSweep.maxDeletesPerPass }}
             {{- end }}
-            {{- with .Values.erasure.substrate.target }}
-            - --substrate-target={{ . }}
-            - --substrate-token-file=/var/run/secrets/agent-platform-operator/substrate/token
-            {{- $s := $.Values.erasure.substrate }}
-            {{- if and $s.caClusterTrustBundle.signerName $s.caConfigMap.name }}
-            {{- fail "erasure.substrate.caClusterTrustBundle.signerName and erasure.substrate.caConfigMap.name are exclusive: set one" }}
-            {{- end }}
-            {{- if $s.caClusterTrustBundle.signerName }}
-            - --substrate-ca-file=/var/run/secrets/agent-platform-operator/substrate-ca/trust-bundle.pem
-            {{- else if $s.caConfigMap.name }}
-            - --substrate-ca-file=/var/run/secrets/agent-platform-operator/substrate-ca/{{ $s.caConfigMap.key }}
-            {{- end }}
-            {{- end }}
             - --sync-period={{ .Values.syncPeriod }}
             - --leader-election-namespace={{ .Release.Namespace }}
           {{- if or .Values.snapshots.region .Values.snapshots.credentials.existingSecret }}
@@ -184,59 +171,21 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
-          {{- $e := .Values.erasure }}
-          {{- if or $e.kagent.target $e.substrate.target }}
+          {{- with .Values.erasure.kagent }}
+          {{- if .target }}
           volumeMounts:
-            {{- if $e.kagent.target }}
             - name: kagent-token
               mountPath: /var/run/secrets/agent-platform-operator/kagent
               readOnly: true
-            {{- end }}
-            {{- if $e.substrate.target }}
-            - name: substrate-token
-              mountPath: /var/run/secrets/agent-platform-operator/substrate
-              readOnly: true
-            {{- if or $e.substrate.caClusterTrustBundle.signerName $e.substrate.caConfigMap.name }}
-            - name: substrate-ca
-              mountPath: /var/run/secrets/agent-platform-operator/substrate-ca
-              readOnly: true
-            {{- end }}
-            {{- end }}
-      # The ServiceAccount's tokens the erasure calls kagent and Substrate
-      # with, each bound to the audience its server accepts.
+      # The ServiceAccount's token the operator calls kagent with, bound to
+      # the audience the controller accepts.
       volumes:
-        {{- if $e.kagent.target }}
         - name: kagent-token
           projected:
             sources:
               - serviceAccountToken:
                   path: token
-                  audience: {{ required "erasure.kagent.audience is required with erasure.kagent.target" $e.kagent.audience }}
+                  audience: {{ required "erasure.kagent.audience is required with erasure.kagent.target" .audience }}
                   expirationSeconds: 3600
-        {{- end }}
-        {{- if $e.substrate.target }}
-        - name: substrate-token
-          projected:
-            sources:
-              - serviceAccountToken:
-                  path: token
-                  audience: {{ required "erasure.substrate.audience is required with erasure.substrate.target" $e.substrate.audience }}
-                  expirationSeconds: 3600
-        {{- with $e.substrate.caClusterTrustBundle.signerName }}
-        - name: substrate-ca
-          projected:
-            sources:
-              - clusterTrustBundle:
-                  signerName: {{ . }}
-                  labelSelector:
-                    matchLabels: {{- toYaml $e.substrate.caClusterTrustBundle.matchLabels | nindent 22 }}
-                  path: trust-bundle.pem
-        {{- else }}
-        {{- if $e.substrate.caConfigMap.name }}
-        - name: substrate-ca
-          configMap:
-            name: {{ $e.substrate.caConfigMap.name }}
-        {{- end }}
-        {{- end }}
-        {{- end }}
-      {{- end }}
+          {{- end }}
+          {{- end }}

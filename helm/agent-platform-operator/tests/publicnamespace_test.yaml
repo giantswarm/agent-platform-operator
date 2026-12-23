@@ -15,8 +15,6 @@ tests:
       curated.enabled: true
       snapshots.bucket: agent-snapshots
       erasure.kagent.target: grpc://kagent-controller.kagent.svc:8083
-      erasure.substrate.target: grpcs://ate-api.substrate.svc
-      erasure.substrate.audience: ate-api
       platformPublicNamespace:
         name: public-agents
         harnesses: [kagent, claude]

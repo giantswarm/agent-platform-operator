@@ -120,8 +120,8 @@ curated:
   # (their template's `modelConfig` set to the organization's default
   # ModelConfig), the curated RemoteMCPServers they name and the curated
   # EgressPolicies, each only when every object it refers to is copied too. Needs `snapshots.bucket`,
-  # `erasure.kagent.target`, `erasure.substrate.target` and an API server
-  # that serves `kagentApiVersion` and `workerPoolApiVersion`.
+  # `erasure.kagent.target` and an API server that serves
+  # `kagentApiVersion` and `workerPoolApiVersion`.
   enabled: false
   # -- The curated WorkerPool in `platformNamespace`.
   workerPool: kagent-default
@@ -208,7 +208,8 @@ erasure:
   kagent:
     # -- The kagent controller's gRPC API (`grpc://host:port` or
     # `grpcs://host[:port]`), through which cleanup deletes a deleted
-    # organization's sessions, and the worker replica rule asks whether an
+    # organization's sessions and waits until it has no Substrate actor left,
+    # and the worker replica rule asks whether an
     # organization with a ModelConfig and no Agent still has a session, as
     # the operator's ServiceAccount. While it cannot answer, such an
     # organization keeps its workers and is `AgentPlatformReady=False`. Empty
@@ -218,36 +219,6 @@ erasure:
     # -- The audience of the ServiceAccount token sent to kagent: the
     # controller's machine audience.
     audience: kagent
-  substrate:
-    # -- Substrate's ate-api (`grpcs://host[:port]`), which the operator asks
-    # until a deleted organization has no actor left. Empty skips the wait;
-    # required with `curated.enabled`.
-    target: ""
-    # -- The audience of the ServiceAccount token sent to ate-api: one its
-    # Kubernetes JWT provider accepts.
-    audience: ""
-    caClusterTrustBundle:
-      # -- Signer of the ClusterTrustBundles ate-api's serving certificate is
-      # verified with, projected into the pod (Substrate's
-      # `servicedns.podcert.ate.dev/identity`). The kubelet updates the
-      # projection when a bundle changes and the operator reads it at each new
-      # connection, so a rotated CA is trusted without a restart. Needs the
-      # `ClusterTrustBundleProjection` feature. Set: `caConfigMap.name` must be
-      # empty.
-      signerName: ""
-      # -- Labels a ClusterTrustBundle of `signerName` must carry to be
-      # projected (Substrate's live bundles carry
-      # `podcert.ate.dev/canarying: live`). Empty: every ClusterTrustBundle of
-      # `signerName`.
-      matchLabels: {}  # @schema additionalProperties: {type: string}
-    caConfigMap:
-      # -- ConfigMap holding the CA bundle ate-api's serving certificate is
-      # verified with, for a cluster without the ClusterTrustBundle
-      # projection. Empty, with `caClusterTrustBundle.signerName` empty too:
-      # the system roots.
-      name: ""
-      # -- Key of the CA bundle in the ConfigMap.
-      key: ca.crt
 
 sessionSweep:
   # -- Delete every creator's sessions whose Agent no longer exists, through

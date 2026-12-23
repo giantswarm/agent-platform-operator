@@ -1,12 +1,14 @@
-// Package kagent lists and deletes an organization's sessions through the
-// kagent controller's SessionService, as the operator's ServiceAccount.
+// Package kagent lists and deletes an organization's sessions, and lists its
+// Substrate actors, through the kagent controller, as the operator's
+// ServiceAccount.
 //
 // The controller authenticates the ServiceAccount's projected token (its
-// machine audience), reviews a listing of every creator's sessions as a
-// cluster-wide `list` on sessions.api.kagent.dev and a delete of another
-// creator's session as a cluster-wide `delete` there; the agent-platform chart
-// grants the operator both. The messages are those of kagent's
-// proto/kagent/api/v1/{sessions,common}.proto.
+// machine audience) and reviews each call against RBAC: a listing of every
+// creator's sessions as a cluster-wide `list` on sessions.api.kagent.dev, a
+// delete of another creator's session as a cluster-wide `delete` there, and a
+// listing of actors as `list` on substrateactors.api.kagent.dev. The
+// agent-platform chart grants the operator all three. The messages are those
+// of kagent's proto/kagent/api/v1/{sessions,system,common}.proto.
 package kagent
 
 import (
