@@ -56,7 +56,7 @@ func curatedCases(t *testing.T, c *cluster) {
 		require.NoError(t, c.admin.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: poolSA}, &corev1.ServiceAccount{}))
 
 		agent := c.eventually(t, agentGVK, ns, curatedAgent, nil)
-		assert.Equal(t, agentPrompt, str(agent, "spec", "template", promptField))
+		assert.Equal(t, agentPrompt, str(agent, "spec", "template", "inline", promptField))
 		assert.Equal(t, controller.ScopeCurated, agent.GetLabels()[controller.ObjectLabel])
 		c.eventually(t, templateGVK, ns, curatedTemplate, nil)
 		server := c.eventually(t, serverGVK, ns, musterServer, nil)
@@ -78,10 +78,10 @@ func curatedCases(t *testing.T, c *cluster) {
 			assert.Equal(ct, "s3://"+snapshotBucket+"/"+string(org.UID)+"/"+curatedHarness, str(h, "spec", "substrate", "snapshotPolicy", "location"))
 		})
 		agent = c.eventually(t, agentGVK, ns, curatedAgent, nil)
-		require.NoError(t, unstructured.SetNestedField(agent.Object, "Do anything.", "spec", "template", promptField))
+		require.NoError(t, unstructured.SetNestedField(agent.Object, "Do anything.", "spec", "template", "inline", promptField))
 		require.NoError(t, c.admin.Update(t.Context(), agent))
 		c.eventually(t, agentGVK, ns, curatedAgent, func(ct *assert.CollectT, a *unstructured.Unstructured) {
-			assert.Equal(ct, agentPrompt, str(a, "spec", "template", promptField))
+			assert.Equal(ct, agentPrompt, str(a, "spec", "template", "inline", promptField))
 		})
 
 		// A Harness taken out of spec.capabilities.agentPlatform.harnesses goes.
@@ -598,7 +598,7 @@ func (c *cluster) defaultModel(t *testing.T, org *orgv1.Organization, ns string,
 		assert.Equal(ct, model, name)
 	}
 	c.eventually(t, agentGVK, ns, curatedAgent, func(ct *assert.CollectT, a *unstructured.Unstructured) {
-		tmpl, _, _ := unstructured.NestedMap(a.Object, "spec", "template")
+		tmpl, _, _ := unstructured.NestedMap(a.Object, "spec", "template", "inline")
 		hasModel(ct, tmpl)
 	})
 	c.eventually(t, templateGVK, ns, curatedTemplate, func(ct *assert.CollectT, tp *unstructured.Unstructured) {

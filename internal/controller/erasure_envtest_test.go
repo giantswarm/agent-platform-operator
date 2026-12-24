@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
@@ -25,9 +26,9 @@ import (
 
 	"github.com/giantswarm/agent-platform-operator/api/v1alpha1"
 	"github.com/giantswarm/agent-platform-operator/internal/controller"
-	"github.com/giantswarm/agent-platform-operator/internal/grpcwire"
-	"github.com/giantswarm/agent-platform-operator/internal/grpcwire/grpcwiretest"
 	"github.com/giantswarm/agent-platform-operator/internal/kagent"
+	apiv1 "github.com/giantswarm/agent-platform-operator/internal/kagent/gen/kagent/api/v1"
+	"github.com/giantswarm/agent-platform-operator/internal/kagent/kagenttest"
 )
 
 const (
@@ -49,13 +50,9 @@ const (
 	evFluxSADeleted        = "Flux ServiceAccount deleted"
 	evWorkers              = "workers"
 
-	// installationWide is the erasure log's key of a session listing without
-	// a namespace.
+	// installationWide is the erasure log's key of a session listing on the
+	// wire: kagent lists every namespace's sessions.
 	installationWide = "(installation)"
-
-	// The packages kagent serves its SessionService in.
-	pkgV1       = "kagent.api.v1"
-	pkgV1alpha1 = "kagent.api.v1alpha1"
 )
 
 // erasureCases are the cases of a deleted organization's erasure, run in
@@ -103,11 +100,11 @@ func erasureCases(t *testing.T, c *cluster) {
 		t.Logf("erasure: %v", events)
 
 		// The organization's sessions are all deleted, through kagent, its
-		// Agents gone or not; the other organization's stay. kagent is asked
-		// for the organization namespace's sessions only.
+		// Agents gone or not; the other organization's, listed with them,
+		// stay.
 		assert.Empty(t, c.sessions.left(ns))
 		assert.Equal(t, []string{"33333333-3333-3333-3333-333333333333"}, c.sessions.left(otherNS))
-		assert.Empty(t, c.log.of(installationWide), "the erasure listed every namespace's sessions")
+		assert.NotEmpty(t, c.log.of(installationWide))
 		assert.NotEmpty(t, all(events, evSessionsListed))
 		assert.Zero(t, c.bucket.objects[prefix])
 		assert.Empty(t, c.namespacesOf(t, org))
@@ -187,27 +184,6 @@ func erasureCases(t *testing.T, c *cluster) {
 		}, timeout, tick)
 		c.gone(t, org)
 		c.deletedTwice(t, c.log.of(prefix))
-	})
-
-	t.Run("the erasure follows kagent from kagent.api.v1alpha1 to kagent.api.v1", func(t *testing.T) {
-		// The operator's client last answered on kagent.api.v1alpha1.
-		c.sessions.serving(pkgV1)
-		t.Cleanup(func() { c.sessions.serving(pkgV1alpha1) })
-		org := c.organization(t, "erase-v1")
-		ns := c.readyNamespace(t, org).Name
-		c.sessions.addOf(ns, "retired", "dave@example.com", "66666666-6666-6666-6666-666666666666")
-		other := c.organization(t, "erase-v1-other")
-		otherNS := c.readyNamespace(t, other).Name
-		c.sessions.add(otherNS, "dave@example.com", "77777777-7777-7777-7777-777777777777")
-		c.observeErasure(t, org, ns)
-
-		require.NoError(t, c.admin.Delete(t.Context(), org))
-		c.gone(t, org)
-
-		// kagent.api.v1 has no namespace filter: every namespace's sessions
-		// are listed, and only the organization's deleted.
-		assert.Empty(t, c.sessions.left(ns))
-		assert.Equal(t, []string{"77777777-7777-7777-7777-777777777777"}, c.sessions.left(otherNS))
 	})
 
 	t.Run("the erasure stops at a namespace of the organization's name that is not the organization's", func(t *testing.T) {
@@ -341,26 +317,27 @@ func all(events []event, what string) []event {
 // agent in namespace.
 type fakeSession struct {
 	namespace, agent, creator string
-	deleted                   bool
+	// uid is the Agent UID the revision was pinned from; empty is
+	// "uid-<agent>".
+	uid     string
+	deleted bool
 	// gone: kagent deletes a session asynchronously, so a deleted session is
 	// still listed once.
 	gone bool
 }
 
-// fakeSessions stands in for kagent's SessionService as the erasure needs it,
-// served over gRPC to the operator's client: it deletes any creator's session
-// for the operator. kagent's session service does that only for its control
-// plane today (see kagent.Sessions.Delete).
+// fakeSessions stands in for kagent's SessionService as the erasure and the
+// session sweep need it, served over gRPC to the operator's client: it
+// deletes any creator's session for the operator, as kagent does for a caller
+// it admits to a cluster-wide `delete` on sessions.
 type fakeSessions struct {
+	apiv1.UnimplementedSessionServiceServer
+
 	log  *eventLog
 	mu   sync.Mutex
 	byID map[string]*fakeSession
-	// pkg is the one package the SessionService is served in:
-	// kagent.api.v1alpha1, the kagent line agent-platform pins, with the
-	// namespace filter; kagent.api.v1, without it.
-	pkg string
-	// onList runs at each listing, before it, with the namespace asked for
-	// (empty: every namespace).
+	// onList runs at each listing the reconciler asks the client for, before
+	// it, with the namespace it asks for.
 	onList func(namespace string)
 	// unavailable: kagent answers every listing Unavailable.
 	unavailable bool
@@ -383,6 +360,14 @@ func (f *fakeSessions) addOf(namespace, agent, creator, id string) {
 	f.byID[id] = &fakeSession{namespace: namespace, agent: agent, creator: creator}
 }
 
+// addPinned adds a session of the Agent namespace/agent whose revision was
+// pinned from the Agent with UID uid.
+func (f *fakeSessions) addPinned(namespace, agent, uid, creator, id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.byID[id] = &fakeSession{namespace: namespace, agent: agent, uid: uid, creator: creator}
+}
+
 // left are the IDs of the sessions of namespace not deleted.
 func (f *fakeSessions) left(namespace string) []string {
 	f.mu.Lock()
@@ -397,78 +382,66 @@ func (f *fakeSessions) left(namespace string) []string {
 	return ids
 }
 
-// serve serves f over gRPC and returns the operator's kagent client of it.
-func (f *fakeSessions) serve(t *testing.T) *kagent.Sessions {
-	_, conn := grpcwiretest.Start(t, "operator-token", f.handle)
-	return kagent.New(conn)
+// serve serves f over gRPC and returns the operator's kagent client of it,
+// which records each namespace the reconciler asks it for.
+func (f *fakeSessions) serve(t *testing.T) controller.Sessions {
+	conn := kagenttest.Serve(t, func(r grpc.ServiceRegistrar) { apiv1.RegisterSessionServiceServer(r, f) })
+	return recordedSessions{Sessions: kagent.NewSessions(conn), fake: f}
 }
 
-// serving makes kagent serve its SessionService in pkg only.
-func (f *fakeSessions) serving(pkg string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.pkg = pkg
+// recordedSessions logs the namespace of each listing the reconciler asks
+// for, which kagent's ListSessions does not carry, and runs onList.
+type recordedSessions struct {
+	*kagent.Sessions
+	fake *fakeSessions
 }
 
-// handle answers ListSessions and DeleteSession, with the field numbers of
-// kagent's proto/kagent/api/{v1,v1alpha1}/sessions.proto.
-func (f *fakeSessions) handle(call grpcwiretest.Call) ([]byte, error) {
-	fields, err := grpcwire.Fields(call.Request)
-	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
-	}
-	f.mu.Lock()
-	pkg, unavailable := f.pkg, f.unavailable
-	f.mu.Unlock()
-	switch call.Method {
-	case "/" + pkg + ".SessionService/ListSessions":
-		if unavailable {
-			return nil, status.Error(codes.Unavailable, "kagent is down")
-		}
-		if pkg == pkgV1 {
-			// No namespace filter: an unknown field is ignored.
-			return f.list(pkg, ""), nil
-		}
-		// ListSessionsRequest: namespace = 7.
-		return f.list(pkg, string(grpcwire.First(fields, 7))), nil
-	case "/" + pkg + ".SessionService/DeleteSession":
-		// DeleteSessionRequest: session_id = 1.
-		f.delete(string(grpcwire.First(fields, 1)))
-		return nil, nil
-	}
-	return nil, status.Errorf(codes.Unimplemented, "%s", call.Method)
+func (r recordedSessions) List(ctx context.Context, namespace string) ([]string, error) {
+	r.fake.listing(namespace)
+	return r.Sessions.List(ctx, namespace)
 }
 
-// list is a ListSessionsResponse, on one page, of the sessions of namespace
-// (empty: every namespace). kagent matches the namespace of each session's
-// pinned revision, so a session whose Agent is gone is listed.
-func (f *fakeSessions) list(pkg, namespace string) []byte {
+func (r recordedSessions) Any(ctx context.Context, namespace string) (bool, error) {
+	r.fake.listing(namespace)
+	return r.Sessions.Any(ctx, namespace)
+}
+
+func (f *fakeSessions) listing(namespace string) {
 	if hook := f.onList; hook != nil {
 		hook(namespace)
 	}
+	f.log.add(evSessionsListed, namespace, "")
+}
+
+// ListSessions answers, on one page, every namespace's sessions. kagent
+// reports the Agent each session's pinned revision is of, so a session whose
+// Agent is gone is listed.
+func (f *fakeSessions) ListSessions(context.Context, *apiv1.ListSessionsRequest) (*apiv1.ListSessionsResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if namespace == "" {
-		f.log.add(evSessionsListedAll, installationWide, "")
-	} else {
-		f.log.add(evSessionsListed, namespace, "")
+	if f.unavailable {
+		return nil, status.Error(codes.Unavailable, "kagent is down")
 	}
-	resp := grpcwire.Message(nil)
+	f.log.add(evSessionsListedAll, installationWide, "")
+	resp := &apiv1.ListSessionsResponse{}
 	for id, s := range f.byID {
-		if (namespace != "" && s.namespace != namespace) || s.gone {
+		if s.gone {
 			continue
 		}
-		// Session{id = 1, agent = 15}: in kagent.api.v1alpha1 the
-		// ResourceReference{namespace = 1, name = 2}, in kagent.api.v1 an
-		// AgentProvenance{ref = 1, uid = 2} holding it.
-		agent := grpcwire.Message(nil).String(1, s.namespace).String(2, s.agent)
-		if pkg == pkgV1 {
-			agent = grpcwire.Message(nil).Message(1, agent).String(2, "uid-"+s.agent)
+		uid := s.uid
+		if uid == "" {
+			uid = "uid-" + s.agent
 		}
-		resp = resp.Message(1, grpcwire.Message(nil).String(1, id).Message(15, agent))
+		resp.Sessions = append(resp.Sessions, kagenttest.Session(id, s.namespace, s.agent, uid))
 		s.gone = s.deleted
 	}
-	return resp
+	return resp, nil
+}
+
+// DeleteSession deletes any creator's session.
+func (f *fakeSessions) DeleteSession(_ context.Context, req *apiv1.DeleteSessionRequest) (*apiv1.DeleteSessionResponse, error) {
+	f.delete(req.GetSessionId())
+	return &apiv1.DeleteSessionResponse{}, nil
 }
 
 func (f *fakeSessions) delete(id string) {
@@ -560,7 +533,7 @@ func (c *cluster) observeErasure(t *testing.T, org *orgv1.Organization, ns strin
 	public := controller.PublicNamespacePrefix + org.Name
 	var once sync.Once
 	c.sessions.onList = func(namespace string) {
-		if namespace != ns && namespace != public && namespace != "" {
+		if namespace != ns && namespace != public {
 			return
 		}
 		once.Do(func() {

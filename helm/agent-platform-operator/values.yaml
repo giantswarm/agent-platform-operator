@@ -118,18 +118,15 @@ curated:
   # the WorkerPool `workerPool` with its ServiceAccount, the Agents and
   # AgentTemplates labelled `agent-platform.giantswarm.io/curated: "true"`
   # (their template's `modelConfig` set to the organization's default
-  # ModelConfig) and the curated RemoteMCPServers they name, each only when
-  # every object it refers to is copied too. Needs `snapshots.bucket`,
-  # `erasure.kagent.target`, `erasure.substrate.target` and an API server
-  # that serves `kagentApiVersion` and `workerPoolApiVersion`.
+  # ModelConfig), the curated RemoteMCPServers they name and the curated
+  # EgressPolicies, each only when every object it refers to is copied too.
+  # Needs `snapshots.bucket`, `kagent.target` and an API server that serves
+  # `kagent.apiVersion` and `workerPoolApiVersion`.
   enabled: false
   # -- The curated WorkerPool in `platformNamespace`.
   workerPool: kagent-default
-  # -- api.kagent.dev API version of the Agents, AgentTemplates, Harnesses,
-  # ModelConfigs and RemoteMCPServers.
-  kagentApiVersion: api.kagent.dev/v1alpha3
   # -- ate.dev API version of the WorkerPool.
-  workerPoolApiVersion: ate.dev/v1alpha1
+  workerPoolApiVersion: ate.dev/v1
 
 platformPublicNamespace:
   # -- The platform public namespace (`public-agents`), where the Agent
@@ -197,7 +194,7 @@ erasure:
   # workflow deadline, which ate-api sets to 5m by default, so an upload that
   # started before the organization's last actor went has ended.
   snapshotDelay: 5m
-  # -- How often a cleanup step that waits for something to be gone looks
+  # -- How often an erasure step that waits for something to be gone looks
   # again.
   pollInterval: 10s
   # -- kustomize.toolkit.fluxcd.io API version of the organizations' Flux
@@ -205,49 +202,39 @@ erasure:
   kustomizationApiVersion: kustomize.toolkit.fluxcd.io/v1
   # -- helm.toolkit.fluxcd.io API version of the organizations' HelmReleases.
   helmReleaseApiVersion: helm.toolkit.fluxcd.io/v2
-  kagent:
-    # -- The kagent controller's gRPC API (`grpc://host:port` or
-    # `grpcs://host[:port]`), through which cleanup deletes a deleted
-    # organization's sessions, and the worker replica rule asks whether an
-    # organization with a ModelConfig and no Agent still has a session, as
-    # the operator's ServiceAccount. While it cannot answer, such an
-    # organization keeps its workers and is `AgentPlatformReady=False`. Empty
-    # skips them;
-    # required with `curated.enabled`.
-    target: ""
-    # -- The audience of the ServiceAccount token sent to kagent: the
-    # controller's machine audience.
-    audience: kagent
-  substrate:
-    # -- Substrate's ate-api (`grpcs://host[:port]`), which the operator asks
-    # until a deleted organization has no actor left. Empty skips the wait;
-    # required with `curated.enabled`.
-    target: ""
-    # -- The audience of the ServiceAccount token sent to ate-api: one its
-    # Kubernetes JWT provider accepts.
-    audience: ""
-    caClusterTrustBundle:
-      # -- Signer of the ClusterTrustBundles ate-api's serving certificate is
-      # verified with, projected into the pod (Substrate's
-      # `servicedns.podcert.ate.dev/identity`). The kubelet updates the
-      # projection when a bundle changes and the operator reads it at each new
-      # connection, so a rotated CA is trusted without a restart. Needs the
-      # `ClusterTrustBundleProjection` feature. Set: `caConfigMap.name` must be
-      # empty.
-      signerName: ""
-      # -- Labels a ClusterTrustBundle of `signerName` must carry to be
-      # projected (Substrate's live bundles carry
-      # `podcert.ate.dev/canarying: live`). Empty: every ClusterTrustBundle of
-      # `signerName`.
-      matchLabels: {}  # @schema additionalProperties: {type: string}
-    caConfigMap:
-      # -- ConfigMap holding the CA bundle ate-api's serving certificate is
-      # verified with, for a cluster without the ClusterTrustBundle
-      # projection. Empty, with `caClusterTrustBundle.signerName` empty too:
-      # the system roots.
-      name: ""
-      # -- Key of the CA bundle in the ConfigMap.
-      key: ca.crt
+
+kagent:
+  # -- The kagent controller's gRPC API (`grpc://host:port` or
+  # `grpcs://host[:port]`), called as the operator's ServiceAccount: erasure
+  # deletes a deleted organization's sessions through it and waits until no
+  # Substrate actor is left, `sessionSweep` ends the sessions of deleted
+  # Agents, and the worker replica rule asks whether an organization with a
+  # ModelConfig and no Agent still has a session. While it cannot answer, such
+  # an organization keeps its workers and is `AgentPlatformReady=False`. Empty
+  # skips them; required with `curated.enabled`.
+  target: ""
+  # -- The audience of the ServiceAccount token sent to kagent: the
+  # controller's machine audience.
+  audience: kagent
+  # -- api.kagent.dev API version of the Agents, AgentTemplates,
+  # EgressPolicies, Harnesses, ModelConfigs and RemoteMCPServers.
+  apiVersion: api.kagent.dev/v1alpha3
+
+sessionSweep:
+  # -- Delete every creator's sessions whose Agent no longer exists, through
+  # `kagent.target`: a session goes when the Agent UID its revision
+  # was pinned from matches no Agent, so an Agent deleted and re-created under
+  # the same name does not keep the old one's sessions. kagent keeps a deleted
+  # Agent's sessions otherwise. Takes effect with `kagent.target`, and
+  # kagent must admit the operator's cluster-wide `delete` on
+  # `sessions.api.kagent.dev` for another creator's session.
+  enabled: true
+  # -- How often the sweep lists the sessions and the Agents. A session with
+  # a running turn is deleted at a later pass.
+  interval: 1m
+  # -- The most deletes one pass tries; the next pass goes on after the last
+  # session tried.
+  maxDeletesPerPass: 100  # @schema minimum: 1
 
 commitMode:
   sourceRef:

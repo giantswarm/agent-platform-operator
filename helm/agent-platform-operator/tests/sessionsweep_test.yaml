@@ -1,0 +1,48 @@
+suite: session sweep
+templates:
+  - templates/deployment.yaml
+tests:
+  - it: sweeps the sessions of deleted Agents through kagent by default
+    set:
+      kagent.target: grpc://kagent-controller.kagent.svc:8083
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --session-sweep
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --session-sweep-interval=1m
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --session-sweep-max-deletes-per-pass=100
+  - it: passes the interval and the bound of a pass
+    set:
+      kagent.target: grpc://kagent-controller.kagent.svc:8083
+      sessionSweep:
+        interval: 30s
+        maxDeletesPerPass: 20
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --session-sweep-interval=30s
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --session-sweep-max-deletes-per-pass=20
+  - it: does not sweep without kagent
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --session-sweep
+  - it: does not sweep when disabled
+    set:
+      kagent.target: grpc://kagent-controller.kagent.svc:8083
+      sessionSweep.enabled: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --session-sweep
+  - it: refuses a pass bound below one
+    set:
+      sessionSweep.maxDeletesPerPass: 0
+    asserts:
+      - failedTemplate: {}

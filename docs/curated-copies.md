@@ -10,20 +10,20 @@ goes. No copy with a dangling reference exists.
 | Reference | Met when |
 |---|---|
 | An Agent's `harnessRef` | the Harness is in the organization's `spec.capabilities.agentPlatform.harnesses` and its copy is the operator's |
-| An Agent's `templateRef`, a tool's `subAgent.templateRef` | the AgentTemplate in `platformNamespace` carries `agent-platform.giantswarm.io/curated: "true"`, and its own references are met |
+| An Agent's `template.ref`, a tool's `subAgent.templateRef` | the AgentTemplate in `platformNamespace` carries `agent-platform.giantswarm.io/curated: "true"`, and its own references are met |
 | A tool's `mcp.server` | the RemoteMCPServer in `platformNamespace` carries the curated label, and its own references are met |
 | `systemPromptFrom`, `outputSchemaFrom`, `promptTemplate.dataSources` (ConfigMaps) | never: the operator copies no ConfigMap |
 | A skill's or plugin's `credentialRef` (Secret), a RemoteMCPServer's `headersFrom` | never: the operator copies no Secret or ConfigMap |
-| An Agent's `egressPolicyRefs` | never: the operator copies no EgressPolicy |
+| An Agent's `egressPolicyRefs` | the EgressPolicy in `platformNamespace` carries the curated label, and takes no credential from a Secret (`secretKeyRef`, origin-wide or in an override) |
 
-An Agent with an inline `harness` refers to no Harness: the operator rewrites
-its pool and snapshot location and removes its model references, as for a
-Harness copy.
+An Agent's `template.inline` is read as an AgentTemplate's spec: its
+references are those of the table, and its `modelConfig` is set to the
+organization's default ModelConfig.
 
 ## Why
 
 The organization's Flux ServiceAccount (`agent-platform:organization-flux`)
-writes Agents, AgentTemplates and RemoteMCPServers in its namespace. A dangling
+writes Agents, AgentTemplates, RemoteMCPServers and EgressPolicies in its namespace. A dangling
 reference in a read-only curated copy would bind to an object of that name that
 the organization wrote, so a curated Agent would run the organization's
 template or tools. A Harness outside `spec.capabilities.agentPlatform.harnesses`
@@ -42,7 +42,7 @@ within the sync period (`syncPeriod`).
   `spec.capabilities.agentPlatform.harnesses`, or the platform labels the
   missing object: the copy is made at the next reconcile.
 - A copy goes in order: the Agents first, then the AgentTemplates, then the
-  RemoteMCPServers and Harnesses. A kind goes only once no copy of an earlier
+  RemoteMCPServers, EgressPolicies and Harnesses. A kind goes only once no copy of an earlier
   kind is left to go, so a curated Agent copy never outlives an object it
   refers to. There is no order between AgentTemplate copies: only an Agent
   copy runs as a curated agent, and no kept Agent copy refers to a template
@@ -51,7 +51,7 @@ within the sync period (`syncPeriod`).
   what refers to it is written only once it is gone and copied again.
 - While the operator cannot read a curated source or write a copy (an API
   error, not "not found"), it writes no copy that depends on it and removes no
-  copy of an Agent, AgentTemplate, RemoteMCPServer or Harness on that
+  copy of an Agent, AgentTemplate, RemoteMCPServer, EgressPolicy or Harness on that
   reconcile.
 
 ## What a person sees
