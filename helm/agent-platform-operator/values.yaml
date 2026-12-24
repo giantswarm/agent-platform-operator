@@ -194,7 +194,7 @@ erasure:
   # workflow deadline, which ate-api sets to 5m by default, so an upload that
   # started before the organization's last actor went has ended.
   snapshotDelay: 5m
-  # -- How often a cleanup step that waits for something to be gone looks
+  # -- How often an erasure step that waits for something to be gone looks
   # again.
   pollInterval: 10s
   # -- kustomize.toolkit.fluxcd.io API version of the organizations' Flux
@@ -205,7 +205,7 @@ erasure:
 
 kagent:
   # -- The kagent controller's gRPC API (`grpc://host:port` or
-  # `grpcs://host[:port]`), called as the operator's ServiceAccount: cleanup
+  # `grpcs://host[:port]`), called as the operator's ServiceAccount: erasure
   # deletes a deleted organization's sessions through it and waits until no
   # Substrate actor is left, `sessionSweep` ends the sessions of deleted
   # Agents, and the worker replica rule asks whether an organization with a

@@ -205,7 +205,7 @@
                 },
                 "pollInterval": {
                     "type": "string",
-                    "description": "How often a cleanup step that waits for something to be gone looks again."
+                    "description": "How often an erasure step that waits for something to be gone looks again."
                 },
                 "snapshotDelay": {
                     "type": "string",
@@ -269,7 +269,7 @@
                 },
                 "target": {
                     "type": "string",
-                    "description": "The kagent controller's gRPC API (`grpc://host:port` or `grpcs://host[:port]`), called as the operator's ServiceAccount: cleanup deletes a deleted organization's sessions through it and waits until no Substrate actor is left, `sessionSweep` ends the sessions of deleted Agents, and the worker replica rule asks whether an organization with a ModelConfig and no Agent still has a session. While it cannot answer, such an organization keeps its workers and is `AgentPlatformReady=False`. Empty skips them; required with `curated.enabled`."
+                    "description": "The kagent controller's gRPC API (`grpc://host:port` or `grpcs://host[:port]`), called as the operator's ServiceAccount: erasure deletes a deleted organization's sessions through it and waits until no Substrate actor is left, `sessionSweep` ends the sessions of deleted Agents, and the worker replica rule asks whether an organization with a ModelConfig and no Agent still has a session. While it cannot answer, such an organization keeps its workers and is `AgentPlatformReady=False`. Empty skips them; required with `curated.enabled`."
                 }
             }
         },

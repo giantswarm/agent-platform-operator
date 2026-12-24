@@ -7,15 +7,12 @@ integration proofs.
 
 **Organization deletion**:
 An administrator's request to remove an organization, completed after its
-resources have been cleaned up.
-_Avoid_: Organization erasure
+resources have been erased.
 
-**Organization cleanup**:
+**Organization erasure**:
 The removal of a deleted organization's workloads, runnable sessions, actors,
 snapshot objects, namespace and associated infrastructure resources.
-The `Organization` status and the chart values call it erasure
-(`AgentPlatformErasing`, `erasure.*`).
-_Avoid_: Secure wipe
+_Avoid_: Organization cleanup, secure wipe
 
 **Curated copy**:
 An object in an organization namespace, an organization's public namespace or
@@ -35,7 +32,7 @@ organization's public namespace (`public-agents-<name>`).
 **Session sweep**:
 The periodic deletion, through kagent, of the sessions whose Agent no longer
 exists, by the Agent's UID.
-_Avoid_: Session cleanup, session garbage collection
+_Avoid_: Session erasure, session cleanup, session garbage collection
 
 **Orphaned organization**:
 An organization absent from the settled inventory of the Flux Kustomization that
@@ -45,5 +42,5 @@ Orphaning prevents new work; deletion requires a separate administrative action.
 
 **Snapshot store**:
 The object storage used by the runtime to persist snapshots for suspension and
-resumption. Cleanup removes the deleted organization's snapshot objects from
+resumption. Erasure removes the deleted organization's snapshot objects from
 that same store.

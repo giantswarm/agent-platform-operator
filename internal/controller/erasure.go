@@ -154,14 +154,14 @@ func (r *OrganizationReconciler) erase(ctx context.Context, org *orgv1.Organizat
 		wait, err = r.eraseStep(ctx, org, status, step)
 	}
 
-	message := fmt.Sprintf("cleanup step %d of %d (%s)", slices.Index(erasureSteps, step)+1, len(erasureSteps)+1, step)
+	message := fmt.Sprintf("erasure step %d of %d (%s)", slices.Index(erasureSteps, step)+1, len(erasureSteps)+1, step)
 	switch {
 	case err != nil:
 		message += " failed: " + err.Error()
 	case wait != nil:
 		message += ": " + wait.message
 	default:
-		message = "cleanup complete; removing the finalizer"
+		message = "erasure complete; removing the finalizer"
 	}
 	status.setErasing(step, message, org.Generation)
 	meta.SetStatusCondition(&status.Conditions, metav1.Condition{
@@ -218,7 +218,7 @@ func (r *OrganizationReconciler) eraseStep(ctx context.Context, org *orgv1.Organ
 	case orgv1.AgentPlatformErasingOutsideObjects:
 		return r.eraseOutsideObjects(ctx, org, namespaces)
 	}
-	return nil, fmt.Errorf("unknown cleanup step %q", step)
+	return nil, fmt.Errorf("unknown erasure step %q", step)
 }
 
 // erasedNamespace is the name of org's namespace of s: agents-<name> or

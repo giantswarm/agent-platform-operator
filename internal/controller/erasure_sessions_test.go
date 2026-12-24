@@ -30,7 +30,7 @@ func (s deletableSessions) Delete(_ context.Context, id string) error {
 }
 
 // A session with a running turn, or one the session sweep is deleting, is not
-// a failed cleanup step: the step looks again after the poll interval.
+// a failed erasure step: the step looks again after the poll interval.
 func TestEraseSessionsWaitsForABusySession(t *testing.T) {
 	r := &OrganizationReconciler{Config: Config{Erasure: ErasureConfig{
 		Poll:     10 * time.Second,
