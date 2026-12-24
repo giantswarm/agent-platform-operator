@@ -232,7 +232,8 @@ sessionSweep:
   # -- How often the sweep lists the sessions and the Agents. A session with
   # a running turn is deleted at a later pass.
   interval: 1m
-  # -- The most sessions one pass deletes; the rest wait for the next pass.
+  # -- The most deletes one pass tries; the next pass goes on after the last
+  # session tried.
   maxDeletesPerPass: 100  # @schema minimum: 1
 
 commitMode:

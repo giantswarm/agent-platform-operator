@@ -3,6 +3,7 @@ module github.com/giantswarm/agent-platform-operator
 go 1.26.7
 
 require (
+	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2
 	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/aws/aws-sdk-go-v2 v1.51.2
 	github.com/aws/aws-sdk-go-v2/config v1.34.3

@@ -575,7 +575,7 @@
                 },
                 "maxDeletesPerPass": {
                     "type": "integer",
-                    "description": "The most sessions one pass deletes; the rest wait for the next pass.",
+                    "description": "The most deletes one pass tries; the next pass goes on after the last session tried.",
                     "minimum": 1
                 }
             }

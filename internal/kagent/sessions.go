@@ -1,65 +1,23 @@
-// Package kagent lists and deletes an organization's sessions, and lists its
-// Substrate actors, through the kagent controller, as the operator's
-// ServiceAccount.
-//
-// The controller authenticates the ServiceAccount's projected token (its
-// machine audience) and reviews each call against RBAC: a listing of every
-// creator's sessions as a cluster-wide `list` on sessions.api.kagent.dev, a
-// delete of another creator's session as a cluster-wide `delete` there, and a
-// listing of actors as `list` on substrateactors.api.kagent.dev. The
-// agent-platform chart grants the operator all three. The messages are those
-// of kagent's proto/kagent/api/v1/{sessions,system,common}.proto.
 package kagent
 
 import (
 	"context"
 	"fmt"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protowire"
 
-	"github.com/giantswarm/agent-platform-operator/internal/grpcwire"
-)
-
-const (
-	methodListSessions  = "/kagent.api.v1.SessionService/ListSessions"
-	methodDeleteSession = "/kagent.api.v1.SessionService/DeleteSession"
-
-	// ListSessionsRequest: all_creators = 2, page = 3.
-	fieldAllCreators protowire.Number = 2
-	fieldPage        protowire.Number = 3
-	// PageRequest: limit = 1, page_token = 2.
-	fieldLimit     protowire.Number = 1
-	fieldPageToken protowire.Number = 2
-	// ListSessionsResponse: sessions = 1, page = 2; PageResponse:
-	// next_page_token = 1.
-	fieldSessions      protowire.Number = 1
-	fieldResponsePage  protowire.Number = 2
-	fieldNextPageToken protowire.Number = 1
-	// Session: id = 1, agent = 15; AgentProvenance: ref = 1, uid = 2;
-	// ResourceReference: namespace = 1, name = 2.
-	fieldSessionID    protowire.Number = 1
-	fieldSessionAgent protowire.Number = 15
-	fieldAgentRef     protowire.Number = 1
-	fieldAgentUID     protowire.Number = 2
-	fieldNamespace    protowire.Number = 1
-	fieldName         protowire.Number = 2
-	// DeleteSessionRequest: session_id = 1.
-	fieldDeleteID protowire.Number = 1
-
-	// pageSize is the controller's cap for ListSessions.
-	pageSize = 100
-	// maxPages bounds how far a listing is followed, so a misbehaving
-	// next_page_token cannot loop forever.
-	maxPages = 1000
+	apiv1 "github.com/giantswarm/agent-platform-operator/internal/kagent/gen/kagent/api/v1"
 )
 
 // Sessions is the controller's SessionService.
-type Sessions struct{ conn *grpcwire.Conn }
+type Sessions struct{ client apiv1.SessionServiceClient }
 
-// New calls the SessionService on conn.
-func New(conn *grpcwire.Conn) *Sessions { return &Sessions{conn: conn} }
+// NewSessions calls the SessionService on conn.
+func NewSessions(conn grpc.ClientConnInterface) *Sessions {
+	return &Sessions{client: apiv1.NewSessionServiceClient(conn)}
+}
 
 // Session is a session and the Agent its pinned revision is of.
 type Session struct {
@@ -111,62 +69,31 @@ func (s *Sessions) ListAll(ctx context.Context) ([]Session, error) {
 // each calls visit with every creator's sessions, page by page, and stops
 // after the page on which visit returned true.
 func (s *Sessions) each(ctx context.Context, visit func(Session) bool) error {
-	token := ""
-	for range maxPages {
-		page := grpcwire.Message(nil).Uint(fieldLimit, pageSize).String(fieldPageToken, token)
-		req := grpcwire.Message(nil).Bool(fieldAllCreators, true).Message(fieldPage, page)
-		resp, err := s.conn.Invoke(ctx, methodListSessions, req)
+	err := eachPage(func(page *apiv1.PageRequest) (*apiv1.PageResponse, bool, error) {
+		resp, err := s.client.ListSessions(ctx, &apiv1.ListSessionsRequest{AllCreators: true, Page: page})
 		if err != nil {
-			return fmt.Errorf("kagent ListSessions: %w", err)
-		}
-		fields, err := grpcwire.Fields(resp)
-		if err != nil {
-			return fmt.Errorf("kagent ListSessions: %w", err)
+			return nil, false, err
 		}
 		done := false
-		for _, raw := range fields[fieldSessions] {
-			session, err := sessionOf(raw)
-			if err != nil {
-				return fmt.Errorf("kagent ListSessions: %w", err)
-			}
-			done = visit(session) || done
+		for _, session := range resp.GetSessions() {
+			agent := session.GetAgent()
+			done = visit(Session{
+				ID:        session.GetId(),
+				Namespace: agent.GetRef().GetNamespace(),
+				Agent:     agent.GetRef().GetName(),
+				AgentUID:  agent.GetUid(),
+			}) || done
 		}
-		next, err := grpcwire.Fields(grpcwire.First(fields, fieldResponsePage))
-		if err != nil {
-			return fmt.Errorf("kagent ListSessions: %w", err)
-		}
-		if token = string(grpcwire.First(next, fieldNextPageToken)); token == "" || done {
-			return nil
-		}
+		return resp.GetPage(), done, nil
+	})
+	if err != nil {
+		return fmt.Errorf("kagent ListSessions: %w", err)
 	}
-	return fmt.Errorf("kagent ListSessions: %w", grpcwire.ErrPageLimit)
+	return nil
 }
 
-// sessionOf reads a Session's ID and its Agent.
-func sessionOf(raw []byte) (Session, error) {
-	session, err := grpcwire.Fields(raw)
-	if err != nil {
-		return Session{}, err
-	}
-	provenance, err := grpcwire.Fields(grpcwire.First(session, fieldSessionAgent))
-	if err != nil {
-		return Session{}, err
-	}
-	ref, err := grpcwire.Fields(grpcwire.First(provenance, fieldAgentRef))
-	if err != nil {
-		return Session{}, err
-	}
-	return Session{
-		ID:        string(grpcwire.First(session, fieldSessionID)),
-		Namespace: string(grpcwire.First(ref, fieldNamespace)),
-		Agent:     string(grpcwire.First(ref, fieldName)),
-		AgentUID:  string(grpcwire.First(provenance, fieldAgentUID)),
-	}, nil
-}
-
-// Delete deletes one session without force: kagent refuses a session with a
-// running turn (FailedPrecondition) or a conflicting lifecycle operation
-// (Aborted). The controller ends its runtime asynchronously.
+// Delete deletes one session without force: kagent refuses a session that is
+// busy (IsBusy). The controller ends its runtime asynchronously.
 //
 // NotFound is an error, not "already gone": the session was just listed, and
 // kagent answers NotFound both for a session that is gone and for another
@@ -174,7 +101,7 @@ func sessionOf(raw []byte) (Session, error) {
 // on sessions (giantswarm/kagent-extensions#27). The returned error keeps
 // kagent's gRPC status.
 func (s *Sessions) Delete(ctx context.Context, id string) error {
-	_, err := s.conn.Invoke(ctx, methodDeleteSession, grpcwire.Message(nil).String(fieldDeleteID, id))
+	_, err := s.client.DeleteSession(ctx, &apiv1.DeleteSessionRequest{SessionId: id})
 	if status.Code(err) == codes.NotFound {
 		return fmt.Errorf("kagent DeleteSession %s: listed but not found: deleted meanwhile, or kagent refuses another creator's session to this caller: %w", id, err)
 	}
@@ -182,4 +109,12 @@ func (s *Sessions) Delete(ctx context.Context, id string) error {
 		return fmt.Errorf("kagent DeleteSession %s: %w", id, err)
 	}
 	return nil
+}
+
+// IsBusy reports whether err is kagent refusing to delete a session for now:
+// it has a running turn (FailedPrecondition) or a conflicting lifecycle
+// operation (Aborted). A later delete can succeed.
+func IsBusy(err error) bool {
+	code := status.Code(err)
+	return code == codes.FailedPrecondition || code == codes.Aborted
 }

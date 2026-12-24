@@ -1,65 +1,67 @@
 package kagent_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protowire"
 
-	"github.com/giantswarm/agent-platform-operator/internal/grpcwire/grpcwiretest"
 	"github.com/giantswarm/agent-platform-operator/internal/kagent"
+	ateapi "github.com/giantswarm/agent-platform-operator/internal/kagent/gen/api/ateapi/v1"
+	apiv1 "github.com/giantswarm/agent-platform-operator/internal/kagent/gen/kagent/api/v1"
+	"github.com/giantswarm/agent-platform-operator/internal/kagent/kagenttest"
 )
 
-// The messages are encoded with the field numbers of kagent's system.proto,
-// independently of the client's encoder: ListSubstrateActorsRequest{page = 2,
-// atespace = 6}, ListSubstrateActorsResponse{ate_api_error = 2, actors = 3,
-// page = 4}.
+// fakeSystem answers ListSubstrateActors with the page its token names and
+// records the requests.
+type fakeSystem struct {
+	apiv1.UnimplementedSystemServiceServer
+	pages    map[string]*apiv1.ListSubstrateActorsResponse
+	err      error
+	requests []*apiv1.ListSubstrateActorsRequest
+}
 
-func actorsRequest(atespace, token string) []byte {
-	page := protowire.AppendVarint(protowire.AppendTag(nil, 1, protowire.VarintType), 100)
-	if token != "" {
-		page = bytesField(page, 2, []byte(token))
-	}
-	return bytesField(bytesField(nil, 2, page), 6, []byte(atespace))
+func (f *fakeSystem) ListSubstrateActors(_ context.Context, req *apiv1.ListSubstrateActorsRequest) (*apiv1.ListSubstrateActorsResponse, error) {
+	f.requests = append(f.requests, req)
+	return f.pages[req.GetPage().GetPageToken()], f.err
+}
+
+func actorsOf(t *testing.T, f *fakeSystem) *kagent.Actors {
+	t.Helper()
+	return kagent.NewActors(kagenttest.Serve(t, func(r grpc.ServiceRegistrar) { apiv1.RegisterSystemServiceServer(r, f) }))
 }
 
 func TestCountFollowsEveryPageOfTheAtespace(t *testing.T) {
-	const atespace = "agents-acme-x7k2q"
-	actor := bytesField(nil, 1, bytesField(nil, 2, []byte("actor"))) // Actor{metadata = 1{name = 2}}
-	replies := [][]byte{
+	f := &fakeSystem{pages: map[string]*apiv1.ListSubstrateActorsResponse{
 		// A page may be empty even with more to come.
-		bytesField(nil, 4, bytesField(nil, 1, []byte("page-2"))),
-		bytesField(bytesField(nil, 3, actor), 3, actor),
-	}
-	srv, conn := grpcwiretest.Start(t, "operator-token", func(grpcwiretest.Call) ([]byte, error) {
-		reply := replies[0]
-		replies = replies[1:]
-		return reply, nil
-	})
+		"":    {Page: &apiv1.PageResponse{NextPageToken: page2}},
+		page2: {Actors: []*ateapi.Actor{{}, {}}},
+	}}
 
-	n, err := kagent.NewActors(conn).Count(t.Context(), atespace)
+	n, err := actorsOf(t, f).Count(t.Context(), acme)
 	require.NoError(t, err)
 	assert.Equal(t, 2, n)
 
-	calls := srv.Calls()
-	require.Len(t, calls, 2)
-	assert.Equal(t, "/kagent.api.v1.SystemService/ListSubstrateActors", calls[0].Method)
-	assert.Equal(t, "Bearer operator-token", calls[0].Authorization)
-	assert.Equal(t, actorsRequest(atespace, ""), calls[0].Request)
-	assert.Equal(t, actorsRequest(atespace, "page-2"), calls[1].Request)
+	require.Len(t, f.requests, 2)
+	for i, wantToken := range []string{"", page2} {
+		assert.Equal(t, acme, f.requests[i].GetAtespace())
+		assert.EqualValues(t, 100, f.requests[i].GetPage().GetLimit())
+		assert.Equal(t, wantToken, f.requests[i].GetPage().GetPageToken())
+	}
 }
 
 func TestCountFailsWhenTheActorsAreUnknown(t *testing.T) {
 	for name, tc := range map[string]struct {
-		reply []byte
+		reply *apiv1.ListSubstrateActorsResponse
 		err   error
 		want  string
 	}{
 		"Substrate failed behind an OK answer": {
-			reply: bytesField(nil, 2, []byte("ate-api could not list actors: Unavailable")),
+			reply: &apiv1.ListSubstrateActorsResponse{AteApiError: "ate-api could not list actors: Unavailable"},
 			want:  "ate-api could not list actors: Unavailable",
 		},
 		"the caller may list no actors": {
@@ -68,10 +70,8 @@ func TestCountFailsWhenTheActorsAreUnknown(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, conn := grpcwiretest.Start(t, "operator-token", func(grpcwiretest.Call) ([]byte, error) {
-				return tc.reply, tc.err
-			})
-			_, err := kagent.NewActors(conn).Count(t.Context(), "agents-acme-x7k2q")
+			f := &fakeSystem{pages: map[string]*apiv1.ListSubstrateActorsResponse{"": tc.reply}, err: tc.err}
+			_, err := actorsOf(t, f).Count(t.Context(), acme)
 			require.ErrorContains(t, err, tc.want)
 		})
 	}

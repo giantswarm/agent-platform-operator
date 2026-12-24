@@ -5,63 +5,43 @@ import (
 	"errors"
 	"fmt"
 
-	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/grpc"
 
-	"github.com/giantswarm/agent-platform-operator/internal/grpcwire"
-)
-
-const (
-	methodListSubstrateActors = "/kagent.api.v1.SystemService/ListSubstrateActors"
-
-	// ListSubstrateActorsRequest: page = 2, atespace = 6.
-	fieldActorsPage protowire.Number = 2
-	fieldAtespace   protowire.Number = 6
-	// ListSubstrateActorsResponse: ate_api_error = 2, actors = 3, page = 4.
-	fieldATEAPIError        protowire.Number = 2
-	fieldActors             protowire.Number = 3
-	fieldActorsResponsePage protowire.Number = 4
+	apiv1 "github.com/giantswarm/agent-platform-operator/internal/kagent/gen/kagent/api/v1"
 )
 
 // Actors lists Substrate's actors through the controller's SystemService.
 //
-// The controller leaves out the actors of an atespace the caller may not list
-// instead of refusing the call, so the caller needs `list` on
-// substrateactors.api.kagent.dev cluster-wide: with less, an atespace that
-// still has actors can look empty.
-type Actors struct{ conn *grpcwire.Conn }
+// The controller refuses a caller that may list actors nowhere, but leaves
+// out the actors of an atespace the caller may not list, so the caller needs
+// `list` on substrateactors.api.kagent.dev cluster-wide: with a grant in some
+// namespaces only, an atespace that still has actors can look empty.
+type Actors struct{ client apiv1.SystemServiceClient }
 
 // NewActors calls the SystemService on conn.
-func NewActors(conn *grpcwire.Conn) *Actors { return &Actors{conn: conn} }
+func NewActors(conn grpc.ClientConnInterface) *Actors {
+	return &Actors{client: apiv1.NewSystemServiceClient(conn)}
+}
 
 // Count is the number of actors in atespace, whatever their state: an actor
 // that exists can still upload a snapshot. kagent names an actor's atespace
 // after its Agent's namespace.
 func (a *Actors) Count(ctx context.Context, atespace string) (int, error) {
 	n := 0
-	token := ""
-	for range maxPages {
-		page := grpcwire.Message(nil).Uint(fieldLimit, pageSize).String(fieldPageToken, token)
-		req := grpcwire.Message(nil).Message(fieldActorsPage, page).String(fieldAtespace, atespace)
-		resp, err := a.conn.Invoke(ctx, methodListSubstrateActors, req)
+	err := eachPage(func(page *apiv1.PageRequest) (*apiv1.PageResponse, bool, error) {
+		resp, err := a.client.ListSubstrateActors(ctx, &apiv1.ListSubstrateActorsRequest{Atespace: atespace, Page: page})
 		if err != nil {
-			return 0, fmt.Errorf("kagent ListSubstrateActors %s: %w", atespace, err)
-		}
-		fields, err := grpcwire.Fields(resp)
-		if err != nil {
-			return 0, fmt.Errorf("kagent ListSubstrateActors %s: %w", atespace, err)
+			return nil, false, err
 		}
 		// The controller answers OK with no actors when Substrate fails.
-		if detail := string(grpcwire.First(fields, fieldATEAPIError)); detail != "" {
-			return 0, fmt.Errorf("kagent ListSubstrateActors %s: %w", atespace, errors.New(detail))
+		if detail := resp.GetAteApiError(); detail != "" {
+			return nil, false, errors.New(detail)
 		}
-		n += len(fields[fieldActors])
-		next, err := grpcwire.Fields(grpcwire.First(fields, fieldActorsResponsePage))
-		if err != nil {
-			return 0, fmt.Errorf("kagent ListSubstrateActors %s: %w", atespace, err)
-		}
-		if token = string(grpcwire.First(next, fieldNextPageToken)); token == "" {
-			return n, nil
-		}
+		n += len(resp.GetActors())
+		return resp.GetPage(), false, nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("kagent ListSubstrateActors %s: %w", atespace, err)
 	}
-	return 0, fmt.Errorf("kagent ListSubstrateActors %s: %w", atespace, grpcwire.ErrPageLimit)
+	return n, nil
 }

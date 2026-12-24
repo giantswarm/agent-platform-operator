@@ -27,7 +27,6 @@ import (
 
 	"github.com/giantswarm/agent-platform-operator/api/v1alpha1"
 	"github.com/giantswarm/agent-platform-operator/internal/controller"
-	"github.com/giantswarm/agent-platform-operator/internal/grpcwire"
 	"github.com/giantswarm/agent-platform-operator/internal/kagent"
 	"github.com/giantswarm/agent-platform-operator/internal/snapshots"
 )
@@ -60,7 +59,8 @@ func run() error {
 		objectQuota                   string
 		kustomizationAPIVersion       string
 		helmReleaseAPIVersion         string
-		kagentSessions                grpcwire.Config
+		kagentTarget                  string
+		kagentTokenFile               string
 		syncPeriod                    time.Duration
 		metricsAddr, probeAddr        string
 		leaderElect                   bool
@@ -97,9 +97,8 @@ func run() error {
 	flag.StringVar(&objectQuota, "object-quota", "", "Comma-separated <resource>=<count> hard limits of the ResourceQuota "+controller.ObjectQuotaName+" kept in every organization namespace, for example configmaps=500,count/agents.api.kagent.dev=200; empty keeps none")
 	flag.StringVar(&kustomizationAPIVersion, "flux-kustomization-api-version", "kustomize.toolkit.fluxcd.io/v1", "kustomize.toolkit.fluxcd.io API version of the organizations' Flux Kustomizations and of the installation's")
 	flag.StringVar(&helmReleaseAPIVersion, "flux-helmrelease-api-version", "helm.toolkit.fluxcd.io/v2", "helm.toolkit.fluxcd.io API version of the HelmReleases cleanup deletes")
-	flag.StringVar(&kagentSessions.Target, "kagent-target", "", "The kagent controller's gRPC API, grpc://host:port or grpcs://host[:port], through which cleanup deletes a deleted organization's sessions and waits until it has no Substrate actor left, and the worker replica rule asks whether an organization with a ModelConfig and no Agent still has a session; empty skips them. Needed with --curated-copies")
-	flag.StringVar(&kagentSessions.CAFile, "kagent-ca-file", "", "CA bundle of a grpcs --kagent-target; empty uses the system roots")
-	flag.StringVar(&kagentSessions.TokenFile, "kagent-token-file", "/var/run/secrets/agent-platform-operator/kagent/token", "Projected ServiceAccount token of the kagent controller's machine audience, sent to --kagent-target")
+	flag.StringVar(&kagentTarget, "kagent-target", "", "The kagent controller's gRPC API, grpc://host:port or grpcs://host[:port], through which cleanup deletes a deleted organization's sessions and waits until it has no Substrate actor left, and the worker replica rule asks whether an organization with a ModelConfig and no Agent still has a session; empty skips them. Needed with --curated-copies")
+	flag.StringVar(&kagentTokenFile, "kagent-token-file", "/var/run/secrets/agent-platform-operator/kagent/token", "Projected ServiceAccount token of the kagent controller's machine audience, sent to --kagent-target")
 	flag.StringVar(&cfg.Flux.Namespace, "flux-namespace", "", "Namespace of the installation's Flux source and SOPS key, where an organization's Flux Kustomization and Flux ServiceAccount live, labelled "+v1alpha1.OrganizationUIDLabel+"=<its UID>; cleanup deletes them there. Empty: there are none")
 	flag.StringVar(&cfg.Flux.SourceKind, "flux-source-kind", "GitRepository", "Kind of the installation's Flux source in --flux-namespace: GitRepository or OCIRepository")
 	flag.StringVar(&cfg.Flux.SourceName, "flux-source-name", "", "The installation's Flux source in --flux-namespace. Set: commit mode, every organization gets, in --flux-namespace, a Kustomization applying its path from this source into its namespace and the Flux ServiceAccount that Kustomization runs as, both named after the organization namespace. Empty: none. Needs --flux-namespace")
@@ -178,7 +177,7 @@ func run() error {
 	}
 	cfg.Erasure.HelmRelease = helmReleaseGV.WithKind("HelmRelease")
 	if curatedCopies {
-		if kagentSessions.Target == "" {
+		if kagentTarget == "" {
 			return errors.New("--curated-copies needs --kagent-target: a deleted organization's sessions are removed, and its actors waited for, through it")
 		}
 		if cfg.SnapshotBucket == "" {
@@ -204,7 +203,7 @@ func run() error {
 	}
 
 	if sessionSweep {
-		if kagentSessions.Target == "" {
+		if kagentTarget == "" {
 			return errors.New("--session-sweep needs --kagent-target: the sessions are listed and deleted through it")
 		}
 		if sessionSweepInterval <= 0 || sessionSweepMaxDeletesPerPass <= 0 {
@@ -213,13 +212,13 @@ func run() error {
 	}
 
 	var sessions *kagent.Sessions
-	if kagentSessions.Target != "" {
-		conn, err := grpcwire.Dial(kagentSessions)
+	if kagentTarget != "" {
+		conn, err := kagent.Dial(kagentTarget, kagentTokenFile)
 		if err != nil {
 			return fmt.Errorf("--kagent-target: %w", err)
 		}
 		defer conn.Close() //nolint:errcheck // closed on exit
-		sessions = kagent.New(conn)
+		sessions = kagent.NewSessions(conn)
 		cfg.Erasure.Sessions = sessions
 		cfg.Erasure.Actors = kagent.NewActors(conn)
 	}

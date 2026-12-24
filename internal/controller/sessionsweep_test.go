@@ -2,12 +2,14 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,9 +21,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"github.com/giantswarm/agent-platform-operator/internal/grpcwire"
-	"github.com/giantswarm/agent-platform-operator/internal/grpcwire/grpcwiretest"
 	"github.com/giantswarm/agent-platform-operator/internal/kagent"
+	apiv1 "github.com/giantswarm/agent-platform-operator/internal/kagent/gen/kagent/api/v1"
+	"github.com/giantswarm/agent-platform-operator/internal/kagent/kagenttest"
 )
 
 // The namespace of the Agents, and an Agent that no longer exists.
@@ -41,6 +43,8 @@ type sweepSession struct{ id, namespace, name, uid string }
 // DeleteSession, answering a delete with refuse[id] when set; a deleted
 // session is no longer listed.
 type sweepKagent struct {
+	apiv1.UnimplementedSessionServiceServer
+
 	mu       sync.Mutex
 	sessions []sweepSession
 	refuse   map[string]error
@@ -48,42 +52,29 @@ type sweepKagent struct {
 	deleted  []string
 }
 
-func (k *sweepKagent) handle(call grpcwiretest.Call) ([]byte, error) {
+func (k *sweepKagent) ListSessions(context.Context, *apiv1.ListSessionsRequest) (*apiv1.ListSessionsResponse, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	switch call.Method {
-	case "/kagent.api.v1.SessionService/ListSessions":
-		if k.listErr != nil {
-			return nil, k.listErr
-		}
-		resp := grpcwire.Message(nil)
-		for _, s := range k.sessions {
-			// Session{id = 1, agent = 15 AgentProvenance{ref = 1
-			// ResourceReference{namespace = 1, name = 2}, uid = 2}}.
-			ref := grpcwire.Message(nil).String(1, s.namespace).String(2, s.name)
-			agent := grpcwire.Message(nil).Message(1, ref).String(2, s.uid)
-			resp = resp.Message(1, grpcwire.Message(nil).String(1, s.id).Message(15, agent))
-		}
-		return resp, nil
-	case "/kagent.api.v1.SessionService/DeleteSession":
-		fields, err := grpcwire.Fields(call.Request)
-		if err != nil {
-			return nil, status.Error(codes.InvalidArgument, err.Error())
-		}
-		id := string(grpcwire.First(fields, 1))
-		if err := k.refuse[id]; err != nil {
-			return nil, err
-		}
-		k.deleted = append(k.deleted, id)
-		for i, s := range k.sessions {
-			if s.id == id {
-				k.sessions = append(k.sessions[:i], k.sessions[i+1:]...)
-				break
-			}
-		}
-		return nil, nil
+	if k.listErr != nil {
+		return nil, k.listErr
 	}
-	return nil, status.Errorf(codes.Unimplemented, "%s", call.Method)
+	resp := &apiv1.ListSessionsResponse{}
+	for _, s := range k.sessions {
+		resp.Sessions = append(resp.Sessions, kagenttest.Session(s.id, s.namespace, s.name, s.uid))
+	}
+	return resp, nil
+}
+
+func (k *sweepKagent) DeleteSession(_ context.Context, req *apiv1.DeleteSessionRequest) (*apiv1.DeleteSessionResponse, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	id := req.GetSessionId()
+	if err := k.refuse[id]; err != nil {
+		return nil, err
+	}
+	k.deleted = append(k.deleted, id)
+	k.sessions = slices.DeleteFunc(k.sessions, func(s sweepSession) bool { return s.id == id })
+	return &apiv1.DeleteSessionResponse{}, nil
 }
 
 func (k *sweepKagent) deletedIDs() []string {
@@ -100,8 +91,8 @@ func sweepAgent(namespace, name, uid string) *metav1.PartialObjectMetadata {
 
 func newSweeper(t *testing.T, k *sweepKagent, reader client.Reader, maxDeletes int) *SessionSweeper {
 	t.Helper()
-	_, conn := grpcwiretest.Start(t, "operator-token", k.handle)
-	return &SessionSweeper{Reader: reader, Sessions: kagent.New(conn), Agent: sweepAgentGVK, Interval: time.Hour, MaxDeletesPerPass: maxDeletes}
+	conn := kagenttest.Serve(t, func(r grpc.ServiceRegistrar) { apiv1.RegisterSessionServiceServer(r, k) })
+	return &SessionSweeper{Reader: reader, Sessions: kagent.NewSessions(conn), Agent: sweepAgentGVK, Interval: time.Hour, MaxDeletesPerPass: maxDeletes}
 }
 
 func agentsReader(objs ...client.Object) client.WithWatch {

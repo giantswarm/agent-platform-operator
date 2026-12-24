@@ -22,6 +22,7 @@ import (
 	orgv1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 
 	"github.com/giantswarm/agent-platform-operator/api/v1alpha1"
+	"github.com/giantswarm/agent-platform-operator/internal/kagent"
 )
 
 const (
@@ -370,13 +371,14 @@ func (r *OrganizationReconciler) eraseWorkloads(ctx context.Context, org *orgv1.
 }
 
 // eraseSessions deletes every session of the Agents of the organization's
-// namespaces through kagent, until none is left, then waits until kagent
-// lists no Substrate actor of either: once none is left, no snapshot upload starts.
+// namespaces through kagent, a busy one at a later look, until none is left,
+// then waits until kagent lists no Substrate actor of either: once none is
+// left, no snapshot upload starts.
 // Empty names in namespaces are skipped.
 func (r *OrganizationReconciler) eraseSessions(ctx context.Context, namespaces []string) (*waiting, error) {
 	e := r.Config.Erasure
 	if e.Sessions != nil {
-		var deleted []string
+		var left []string
 		for _, ns := range namespaces {
 			if ns == "" {
 				continue
@@ -386,19 +388,29 @@ func (r *OrganizationReconciler) eraseSessions(ctx context.Context, namespaces [
 				return nil, err
 			}
 			var errs []error
+			busy := 0
 			for _, id := range ids {
-				errs = append(errs, e.Sessions.Delete(ctx, id))
+				err := e.Sessions.Delete(ctx, id)
+				if kagent.IsBusy(err) {
+					busy++
+					continue
+				}
+				errs = append(errs, err)
 			}
 			if err := errors.Join(errs...); err != nil {
 				return nil, err
 			}
-			if len(ids) > 0 {
-				deleted = append(deleted, fmt.Sprintf("%d sessions of %s", len(ids), ns))
+			if n := len(ids) - busy; n > 0 {
+				left = append(left, fmt.Sprintf("%d sessions of %s deleted", n, ns))
+			}
+			if busy > 0 {
+				left = append(left, fmt.Sprintf("%d sessions of %s busy (a running turn or a lifecycle operation)", busy, ns))
 			}
 		}
-		if len(deleted) > 0 {
-			// kagent deletes a session asynchronously: list again.
-			return &waiting{message: strings.Join(deleted, ", ") + " deleted; waiting until none is left", after: e.Poll}, nil
+		if len(left) > 0 {
+			// kagent deletes a session asynchronously, and a busy one only
+			// later: list again.
+			return &waiting{message: strings.Join(left, ", ") + "; waiting until none is left", after: e.Poll}, nil
 		}
 	}
 	if e.Actors != nil {

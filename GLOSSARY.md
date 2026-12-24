@@ -13,7 +13,9 @@ _Avoid_: Organization erasure
 **Organization cleanup**:
 The removal of a deleted organization's workloads, runnable sessions, actors,
 snapshot objects, namespace and associated infrastructure resources.
-_Avoid_: Erasure, secure wipe
+The `Organization` status and the chart values call it erasure
+(`AgentPlatformErasing`, `erasure.*`).
+_Avoid_: Secure wipe
 
 **Curated copy**:
 An object in an organization namespace, an organization's public namespace or

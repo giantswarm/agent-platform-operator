@@ -41,7 +41,7 @@ const (
 var (
 	sessionSweepRuns = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "agent_platform_operator_session_sweep_runs_total",
-		Help: "Passes of the deleted-Agent session sweep; result is success, or error when the sessions or the Agents could not be listed a delete failed, or a session was not found a second time.",
+		Help: "Passes of the deleted-Agent session sweep; result is success, or error when the sessions or the Agents could not be listed, a delete failed, or a session was not found a second time.",
 	}, []string{"result"})
 	sessionSweepFound = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "agent_platform_operator_session_sweep_sessions_found",
@@ -191,15 +191,15 @@ func (s *SessionSweeper) Sweep(ctx context.Context) (SweepResult, error) {
 		s.last = session.ID
 		refused := s.notFound[session.ID]
 		delete(s.notFound, session.ID)
-		switch status.Code(err) {
-		case codes.OK:
+		switch {
+		case err == nil:
 			result.Deleted++
 			log.Info("session of a deleted Agent deleted", keys...)
-		case codes.FailedPrecondition, codes.Aborted:
+		case kagent.IsBusy(err):
 			outcome = sweepBusy
 			result.Busy++
 			log.Info("session of a deleted Agent is busy; retried next pass", append(keys, "reason", err.Error())...)
-		case codes.NotFound:
+		case status.Code(err) == codes.NotFound:
 			outcome = sweepNotFound
 			result.NotFound++
 			s.notFound[session.ID] = true

@@ -79,8 +79,8 @@ func verdictOf(err error, what string) verdict {
 }
 
 // curatedSet is one reconcile's view of the curated Agents, AgentTemplates,
-// RemoteMCPServers and EgressPolicies of the platform namespace, and of the Harness copies
-// of the organization, through which it decides which objects are copied.
+// RemoteMCPServers and EgressPolicies of the platform namespace, and of the
+// Harness copies of the organization, through which it decides which objects are copied.
 type curatedSet struct {
 	// agents, templates, servers and policies are the sources labelled
 	// CuratedLabel=true, by name. A kind whose list failed is in listErr.
@@ -379,8 +379,8 @@ func namesIn(obj map[string]any, field string) []string {
 }
 
 // copyCuratedSet copies the curated Agents, AgentTemplates and
-// EgressPolicies whose references are met, the objects they refer to first, and records in k the
-// copies to keep. A copy whose source is no longer met for the organization
+// EgressPolicies whose references are met, the objects they refer to first,
+// and records in k the copies to keep. A copy whose source is no longer met for the organization
 // is not kept, so pruneCurated deletes it; when a verdict is unknown, k reads
 // no kind in full and no copy goes.
 func (r *OrganizationReconciler) copyCuratedSet(ctx context.Context, s *curatedSet, k *curated) error {

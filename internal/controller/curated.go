@@ -31,8 +31,7 @@ const (
 	// ScopeCurated marks, as the value of ObjectLabel, a read-only copy of a
 	// curated object of the platform namespace: a Harness, the WorkerPool and
 	// its ServiceAccount, an Agent, an AgentTemplate, a RemoteMCPServer or an
-	// EgressPolicy. The
-	// copy is kept while its source is curated for the organization and is
+	// EgressPolicy. The copy is kept while its source is curated for the organization and is
 	// brought back to its source on every reconcile.
 	ScopeCurated = "curated"
 
@@ -116,10 +115,10 @@ func (c *curated) kept(gvk schema.GroupVersionKind, name string) {
 // names, the WorkerPool, the curated EgressPolicies whose references are met,
 // which the namespace's own Agents pick by name, and, when t copies them, the
 // curated Agents and AgentTemplates whose references are all met, with the
-// AgentTemplates and RemoteMCPServers they refer to (references.go). With those copies it gives
-// t the AgentPlatformDefaultModelConfigured condition. It removes the copies
-// whose source is no longer curated for t or whose references are no longer
-// met.
+// AgentTemplates and RemoteMCPServers they refer to (references.go). With
+// those copies it gives t the AgentPlatformDefaultModelConfigured condition.
+// It removes the copies whose source is no longer curated for t or whose
+// references are no longer met.
 func (r *OrganizationReconciler) keepCurated(ctx context.Context, t target) error {
 	c := r.Config.Curated
 	ns := t.namespace()

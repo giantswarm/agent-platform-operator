@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
@@ -25,9 +26,9 @@ import (
 
 	"github.com/giantswarm/agent-platform-operator/api/v1alpha1"
 	"github.com/giantswarm/agent-platform-operator/internal/controller"
-	"github.com/giantswarm/agent-platform-operator/internal/grpcwire"
-	"github.com/giantswarm/agent-platform-operator/internal/grpcwire/grpcwiretest"
 	"github.com/giantswarm/agent-platform-operator/internal/kagent"
+	apiv1 "github.com/giantswarm/agent-platform-operator/internal/kagent/gen/kagent/api/v1"
+	"github.com/giantswarm/agent-platform-operator/internal/kagent/kagenttest"
 )
 
 const (
@@ -330,6 +331,8 @@ type fakeSession struct {
 // deletes any creator's session for the operator, as kagent does for a caller
 // it admits to a cluster-wide `delete` on sessions.
 type fakeSessions struct {
+	apiv1.UnimplementedSessionServiceServer
+
 	log  *eventLog
 	mu   sync.Mutex
 	byID map[string]*fakeSession
@@ -382,8 +385,8 @@ func (f *fakeSessions) left(namespace string) []string {
 // serve serves f over gRPC and returns the operator's kagent client of it,
 // which records each namespace the reconciler asks it for.
 func (f *fakeSessions) serve(t *testing.T) controller.Sessions {
-	_, conn := grpcwiretest.Start(t, "operator-token", f.handle)
-	return recordedSessions{Sessions: kagent.New(conn), fake: f}
+	conn := kagenttest.Serve(t, func(r grpc.ServiceRegistrar) { apiv1.RegisterSessionServiceServer(r, f) })
+	return recordedSessions{Sessions: kagent.NewSessions(conn), fake: f}
 }
 
 // recordedSessions logs the namespace of each listing the reconciler asks
@@ -410,54 +413,35 @@ func (f *fakeSessions) listing(namespace string) {
 	f.log.add(evSessionsListed, namespace, "")
 }
 
-// handle answers kagent.api.v1 ListSessions and DeleteSession, with the
-// field numbers of kagent's proto/kagent/api/v1/sessions.proto.
-func (f *fakeSessions) handle(call grpcwiretest.Call) ([]byte, error) {
-	fields, err := grpcwire.Fields(call.Request)
-	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
-	}
-	f.mu.Lock()
-	unavailable := f.unavailable
-	f.mu.Unlock()
-	switch call.Method {
-	case "/kagent.api.v1.SessionService/ListSessions":
-		if unavailable {
-			return nil, status.Error(codes.Unavailable, "kagent is down")
-		}
-		return f.list(), nil
-	case "/kagent.api.v1.SessionService/DeleteSession":
-		// DeleteSessionRequest: session_id = 1.
-		f.delete(string(grpcwire.First(fields, 1)))
-		return nil, nil
-	}
-	return nil, status.Errorf(codes.Unimplemented, "%s", call.Method)
-}
-
-// list is a ListSessionsResponse, on one page, of every namespace's
-// sessions. kagent reports the Agent each session's pinned revision is of, so
-// a session whose Agent is gone is listed.
-func (f *fakeSessions) list() []byte {
+// ListSessions answers, on one page, every namespace's sessions. kagent
+// reports the Agent each session's pinned revision is of, so a session whose
+// Agent is gone is listed.
+func (f *fakeSessions) ListSessions(context.Context, *apiv1.ListSessionsRequest) (*apiv1.ListSessionsResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unavailable {
+		return nil, status.Error(codes.Unavailable, "kagent is down")
+	}
 	f.log.add(evSessionsListedAll, installationWide, "")
-	resp := grpcwire.Message(nil)
+	resp := &apiv1.ListSessionsResponse{}
 	for id, s := range f.byID {
 		if s.gone {
 			continue
 		}
-		// Session{id = 1, agent = 15 AgentProvenance{ref = 1
-		// ResourceReference{namespace = 1, name = 2}, uid = 2}}.
 		uid := s.uid
 		if uid == "" {
 			uid = "uid-" + s.agent
 		}
-		ref := grpcwire.Message(nil).String(1, s.namespace).String(2, s.agent)
-		agent := grpcwire.Message(nil).Message(1, ref).String(2, uid)
-		resp = resp.Message(1, grpcwire.Message(nil).String(1, id).Message(15, agent))
+		resp.Sessions = append(resp.Sessions, kagenttest.Session(id, s.namespace, s.agent, uid))
 		s.gone = s.deleted
 	}
-	return resp
+	return resp, nil
+}
+
+// DeleteSession deletes any creator's session.
+func (f *fakeSessions) DeleteSession(_ context.Context, req *apiv1.DeleteSessionRequest) (*apiv1.DeleteSessionResponse, error) {
+	f.delete(req.GetSessionId())
+	return &apiv1.DeleteSessionResponse{}, nil
 }
 
 func (f *fakeSessions) delete(id string) {
